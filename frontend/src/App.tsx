@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import { api } from "./api";
 import { ChessBoard } from "./components/ChessBoard";
+import { GameClocks } from "./components/GameClocks";
 import { MoveList } from "./components/MoveList";
 import { ProfilePage } from "./components/ProfilePage";
 import { SimulationPanel } from "./components/SimulationPanel";
@@ -100,6 +101,14 @@ function UndoIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d="M9 8 5 12l4 4M5 12h8a5 5 0 1 1-5 5" />
+    </svg>
+  );
+}
+
+function RedoIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="m15 8 4 4-4 4M19 12h-8a5 5 0 1 0 5 5" />
     </svg>
   );
 }
@@ -244,10 +253,27 @@ export default function App() {
   const previousMoveIndex = viewedMove
     ? moves.findIndex((move) => move.ply === viewedMove.ply) - 1
     : moves.length - 2;
+  const nextMoveIndex = viewedMove
+    ? moves.findIndex((move) => move.ply === viewedMove.ply) + 1
+    : -1;
+  const displayedMoveIndex = viewedMove
+    ? moves.findIndex((move) => move.ply === viewedMove.ply)
+    : moves.length - 1;
+  const lastEnemyMove = game && isComputerGame(game.mode)
+    ? [...moves.slice(0, displayedMoveIndex + 1)].reverse().find((move) => move.color !== game.human_color)
+    : null;
 
   function viewPreviousMove(): void {
     if (previousMoveIndex >= 0) {
       setViewedMove(moves[previousMoveIndex] ?? null);
+    }
+  }
+
+  function viewNextMove(): void {
+    if (nextMoveIndex >= 0 && nextMoveIndex < moves.length) {
+      setViewedMove(moves[nextMoveIndex] ?? null);
+    } else if (viewedMove) {
+      setViewedMove(null);
     }
   }
 
@@ -317,11 +343,13 @@ export default function App() {
       ) : game ? (
         <section className="game-layout">
           <div className="board-column">
+            <GameClocks game={game} />
             <ChessBoard
               game={game}
               fen={viewedMove?.fen_after ?? game.fen}
               isSubmitting={isSubmitting}
               isReviewMode={viewedMove !== null}
+              lastEnemyMoveUci={lastEnemyMove?.uci ?? null}
               onMove={makeMove}
             />
             {viewedMove ? (
@@ -383,16 +411,10 @@ export default function App() {
             </section>
 
             <div className="game-actions">
-              <button
-                className="icon-button game-action-undo"
-                disabled={previousMoveIndex < 0}
-                onClick={viewPreviousMove}
-                type="button"
-                aria-label="View previous move"
-                title="View previous move"
-              >
-                <UndoIcon />
-              </button>
+              <div className="history-nav">
+                <button className="icon-button" disabled={previousMoveIndex < 0} onClick={viewPreviousMove} type="button" aria-label="View previous move" title="View previous move"><UndoIcon /></button>
+                <button className="icon-button" disabled={viewedMove === null} onClick={viewNextMove} type="button" aria-label="View next move" title="View next move"><RedoIcon /></button>
+              </div>
               <button
                 className="icon-button"
                 onClick={() => void createGame(game.mode, game.time_control, game.skill_level ?? skillLevel)}

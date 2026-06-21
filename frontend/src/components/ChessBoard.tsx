@@ -9,6 +9,7 @@ interface ChessBoardProps {
   fen: string;
   isSubmitting: boolean;
   isReviewMode: boolean;
+  lastEnemyMoveUci: string | null;
   onMove: (uci: string) => void;
 }
 
@@ -87,6 +88,7 @@ export function ChessBoard({
   fen,
   isSubmitting,
   isReviewMode,
+  lastEnemyMoveUci,
   onMove,
 }: ChessBoardProps) {
   const board = useMemo(() => getBoardFromFen(fen), [fen]);
@@ -203,6 +205,8 @@ export function ChessBoard({
           const isLegalCapture = isLegalMove && piece !== null;
           const isCheckedKing =
             game.is_in_check && piece?.toLowerCase() === "k" && isPieceForTurn(piece, game.turn);
+          const isLastEnemySource = square === lastEnemyMoveUci?.slice(0, 2);
+          const isLastEnemyDestination = square === lastEnemyMoveUci?.slice(2, 4);
           const isDark = (Math.floor(index / 8) + (index % 8)) % 2 === 1;
           const showRank = index % 8 === 0;
           const showFile = index >= 56;
@@ -216,6 +220,8 @@ export function ChessBoard({
                 isLegalMove ? "square-legal-move" : "",
                 isLegalCapture ? "square-legal-capture" : "",
                 isCheckedKing ? "square-king-in-check" : "",
+                isLastEnemySource ? "square-last-enemy-source" : "",
+                isLastEnemyDestination ? "square-last-enemy-destination" : "",
               ]
                 .filter(Boolean)
                 .join(" ")}

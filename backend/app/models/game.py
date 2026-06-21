@@ -98,3 +98,4 @@ class GameResponse(BaseModel):
     termination_reason: GameTerminationReason | None = None
     created_at: datetime
     updated_at: datetime
+    clock_started_at: datetime | None = None

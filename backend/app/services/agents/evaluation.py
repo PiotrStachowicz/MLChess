@@ -62,7 +62,8 @@ def evaluate(
     to minimax; this function supplies a stable positional signal at leaves.
     """
     if board.is_checkmate():
-        return -MATE_SCORE if board.turn == perspective else MATE_SCORE
+        distance = len(board.move_stack)
+        return -MATE_SCORE + distance if board.turn == perspective else MATE_SCORE - distance
 
     if board.is_stalemate() or board.is_insufficient_material():
         return 0

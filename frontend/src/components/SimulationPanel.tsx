@@ -18,6 +18,7 @@ const agents: { value: AgentKind; label: string }[] = [
 ];
 
 const levels: SkillLevel[] = ["easy", "medium", "hard"];
+const timeControls: TimeControl[] = ["1+0", "3+0", "3+2", "5+0", "10+0", "15+10"];
 
 function formatResult(game: BotVsBotGameStatistics): string {
   if (game.winner === "white") {
@@ -54,6 +55,7 @@ export function SimulationPanel() {
   const [blackAgent, setBlackAgent] = useState<AgentKind>("alpha_beta");
   const [whiteLevel, setWhiteLevel] = useState<SkillLevel>("easy");
   const [blackLevel, setBlackLevel] = useState<SkillLevel>("easy");
+  const [timeControl, setTimeControl] = useState<TimeControl>("3+0");
   const [statistics, setStatistics] = useState<BotVsBotStatisticsResponse | null>(null);
   const [latestGame, setLatestGame] = useState<BotVsBotGameStatistics | null>(null);
   const [liveMoves, setLiveMoves] = useState<MoveHistoryEntry[]>([]);
@@ -82,7 +84,7 @@ export function SimulationPanel() {
         black_agent: blackAgent,
         white_skill_level: whiteLevel,
         black_skill_level: blackLevel,
-        time_control: "3+0" as TimeControl,
+        time_control: timeControl,
       });
       setLiveMoves([]);
       setLiveFen(simulation.fen);
@@ -111,7 +113,8 @@ export function SimulationPanel() {
       game.white_agent === whiteAgent &&
       game.black_agent === blackAgent &&
       game.white_skill_level === whiteLevel &&
-      game.black_skill_level === blackLevel,
+      game.black_skill_level === blackLevel &&
+      game.time_control === timeControl,
   ) ?? [];
   const summary = matchupGames.length ? {
     total_games: matchupGames.length,
@@ -147,6 +150,12 @@ export function SimulationPanel() {
           <label>Skill<select value={blackLevel} onChange={(event) => setBlackLevel(event.target.value as SkillLevel)}>{levels.map((level) => <option key={level} value={level}>{level}</option>)}</select></label>
         </section>
         <section className="simulation-run">
+          <label>
+            Time control
+            <select value={timeControl} onChange={(event) => setTimeControl(event.target.value as TimeControl)}>
+              {timeControls.map((control) => <option key={control} value={control}>{control}</option>)}
+            </select>
+          </label>
           <p>Runs until checkmate or a chess draw.</p>
           <button className="button button-primary" disabled={isRunning} onClick={() => void runSimulation()} type="button">
             {isRunning ? "Simulating…" : "Run simulation"}

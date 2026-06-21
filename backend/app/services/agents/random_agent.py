@@ -19,7 +19,12 @@ class RandomAgent:
         self.depth = 0
         self.heuristics = RANDOM_HEURISTICS[skill_level]
 
-    def select_move(self, board: chess.Board) -> chess.Move:
+    def select_move(
+        self,
+        board: chess.Board,
+        time_left_seconds: float | None = None,
+        increment_seconds: float = 0,
+    ) -> chess.Move:
         book_move = choose_book_move(board)
         if book_move is not None:
             return book_move

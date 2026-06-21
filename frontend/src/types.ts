@@ -45,6 +45,7 @@ export interface Game {
   termination_reason: GameTerminationReason | null;
   created_at: string;
   updated_at: string;
+  clock_started_at: string | null;
 }
 
 export interface MoveHistoryEntry {

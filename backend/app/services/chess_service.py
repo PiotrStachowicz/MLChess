@@ -40,7 +40,7 @@ class ChessService:
         return [move.uci() for move in self.board.legal_moves]
 
     def outcome(self) -> chess.Outcome | None:
-        return self.board.outcome(claim_draw=True)
+        return self.board.outcome(claim_draw=False)
 
     @property
     def is_in_check(self) -> bool:

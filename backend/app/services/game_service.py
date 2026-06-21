@@ -133,7 +133,7 @@ class GameService:
         if not self._is_computer_agent_turn(session):
             raise NotPlayerTurnError("It is not the computer player's turn.")
 
-        computer_move = session.computer_agent.select_move(session.chess_service.board)
+        computer_move = self._select_agent_move(session)
         move = self._play_move(session, computer_move.uci())
         return MoveResponse(moves=[move], game=self._to_game_response(session))
 
@@ -337,6 +337,7 @@ class GameService:
             termination_reason=session.termination_reason,
             created_at=session.created_at,
             updated_at=session.updated_at,
+            clock_started_at=session.clock_started_at,
         )
 
     def _to_simulation_state(
@@ -424,6 +425,22 @@ class GameService:
             and session.human_color is not None
             and self._to_player_color(session.chess_service.turn_is_white)
             is not session.human_color
+        )
+
+    def _select_agent_move(self, session: GameSession) -> chess.Move:
+        if session.computer_agent is None:
+            raise RuntimeError("This game has no computer agent.")
+
+        time_left = (
+            session.white_time_seconds
+            if session.chess_service.turn_is_white
+            else session.black_time_seconds
+        )
+        _, increment_seconds = TIME_CONTROL_SECONDS[session.time_control]
+        return session.computer_agent.select_move(
+            session.chess_service.board,
+            time_left_seconds=time_left,
+            increment_seconds=increment_seconds,
         )
 
     @staticmethod
