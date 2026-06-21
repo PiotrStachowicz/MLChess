@@ -5,6 +5,7 @@ __pycache__/
 venv/
 .env
 .env.*
+backend/data/*.db
 
 # Node / frontend
 node_modules/
@@ -33,4 +34,3 @@ study/models/*
 Thumbs.db
 .vscode/
 .idea/
-

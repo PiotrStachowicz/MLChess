@@ -1,6 +1,20 @@
 export type PlayerColor = "white" | "black";
+export type TimeControl = "1+0" | "3+0" | "3+2" | "5+0" | "10+0" | "15+10";
+export type AgentKind = "random" | "minimax" | "alpha_beta";
+export type SkillLevel = "easy" | "medium" | "hard";
 
-export type GameStatus = "active" | "checkmate" | "stalemate" | "draw" | "resigned";
+export interface PlayerProfile {
+  id: string;
+  display_name: string;
+  created_at: string;
+}
+
+export interface ProfileSession {
+  profile: PlayerProfile;
+  token: string;
+}
+
+export type GameStatus = "active" | "checkmate" | "stalemate" | "draw" | "resigned" | "time_forfeit";
 
 export type GameTerminationReason =
   | "checkmate"
@@ -10,15 +24,21 @@ export type GameTerminationReason =
   | "fivefold_repetition"
   | "fifty_move_rule"
   | "seventyfive_move_rule"
-  | "resignation";
+  | "resignation"
+  | "time_forfeit";
 
 export interface Game {
   id: string;
-  mode: "human_vs_human" | "human_vs_random";
+  mode: "human_vs_human" | "human_vs_random" | "human_vs_minimax" | "human_vs_alpha_beta";
   human_color: PlayerColor | null;
   chess960: boolean;
+  time_control: TimeControl;
+  skill_level: SkillLevel | null;
+  white_time_seconds: number;
+  black_time_seconds: number;
   fen: string;
   turn: PlayerColor;
+  is_in_check: boolean;
   status: GameStatus;
   winner: PlayerColor | null;
   termination_reason: GameTerminationReason | null;
@@ -42,4 +62,40 @@ export interface MoveResponse {
 
 export interface LegalMovesResponse {
   moves: string[];
+}
+
+export interface AgentGameStatistics {
+  game_id: string;
+  player_id: string;
+  agent: AgentKind;
+  time_control: TimeControl;
+  human_color: PlayerColor;
+  winner: PlayerColor | null;
+  termination_reason: GameTerminationReason;
+  total_plies: number;
+  total_moves: number;
+  outcome_ply: number | null;
+  started_at: string;
+  finished_at: string;
+  duration_seconds: number;
+  final_fen: string;
+  white_time_seconds: number;
+  black_time_seconds: number;
+}
+
+export interface AgentStatisticsSummary {
+  total_games: number;
+  agent_wins: number;
+  human_wins: number;
+  draws: number;
+  average_moves: number;
+  average_duration_seconds: number;
+}
+
+export interface AgentStatisticsResponse {
+  agent: AgentKind;
+  from_date: string | null;
+  to_date: string | null;
+  summary: AgentStatisticsSummary;
+  games: AgentGameStatistics[];
 }

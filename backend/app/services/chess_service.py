@@ -41,3 +41,7 @@ class ChessService:
 
     def outcome(self) -> chess.Outcome | None:
         return self.board.outcome(claim_draw=True)
+
+    @property
+    def is_in_check(self) -> bool:
+        return self.board.is_check()

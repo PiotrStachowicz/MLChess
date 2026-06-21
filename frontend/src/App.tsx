@@ -3,7 +3,48 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import { ChessBoard } from "./components/ChessBoard";
 import { MoveList } from "./components/MoveList";
-import type { Game, MoveHistoryEntry, PlayerColor } from "./types";
+import { ProfilePage } from "./components/ProfilePage";
+import { StatisticsPanel } from "./components/StatisticsPanel";
+import type {
+  Game,
+  MoveHistoryEntry,
+  PlayerColor,
+  ProfileSession,
+  SkillLevel,
+  TimeControl,
+} from "./types";
+
+const timeControls: { value: TimeControl; category: string }[] = [
+  { value: "1+0", category: "Bullet" },
+  { value: "3+0", category: "Blitz" },
+  { value: "3+2", category: "Blitz" },
+  { value: "5+0", category: "Rapid" },
+  { value: "10+0", category: "Rapid" },
+  { value: "15+10", category: "Rapid" },
+];
+
+const skillLevels: { value: SkillLevel; label: string; detail: string }[] = [
+  { value: "easy", label: "Easy", detail: "Depth 2–3, basic material" },
+  { value: "medium", label: "Medium", detail: "Depth 3–4, positional play" },
+  { value: "hard", label: "Hard", detail: "Depth 4–5, full evaluation" },
+];
+
+const computerOpponentNames: Partial<Record<Game["mode"], string>> = {
+  human_vs_random: "Random agent",
+  human_vs_minimax: "MinMax",
+  human_vs_alpha_beta: "Alpha-Beta",
+};
+
+const profileStorageKey = "mlchess-profile-session";
+
+function loadProfileSession(): ProfileSession | null {
+  try {
+    const storedSession = window.localStorage.getItem(profileStorageKey);
+    return storedSession ? (JSON.parse(storedSession) as ProfileSession) : null;
+  } catch {
+    return null;
+  }
+}
 
 const pieceValues: Record<string, number> = {
   p: 1,
@@ -34,6 +75,10 @@ function getMaterialAdvantage(fen: string, playerColor: PlayerColor): string | n
   return difference === 0 ? null : `${difference > 0 ? "+" : "−"}${Math.abs(difference)} material`;
 }
 
+function isComputerGame(mode: Game["mode"]): boolean {
+  return mode !== "human_vs_human";
+}
+
 function PlusIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -50,13 +95,35 @@ function FlagIcon() {
   );
 }
 
+function UndoIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M9 8 5 12l4 4M5 12h8a5 5 0 1 1-5 5" />
+    </svg>
+  );
+}
+
+function ClockIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="12" r="8" />
+      <path d="M12 7v5l3 2" />
+    </svg>
+  );
+}
+
 export default function App() {
+  const [profileSession, setProfileSession] = useState<ProfileSession | null>(loadProfileSession);
   const [game, setGame] = useState<Game | null>(null);
   const [moves, setMoves] = useState<MoveHistoryEntry[]>([]);
   const [viewedMove, setViewedMove] = useState<MoveHistoryEntry | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isBackendOnline, setIsBackendOnline] = useState<boolean | null>(null);
   const [message, setMessage] = useState("Choose an opponent to begin.");
+  const [timeControl, setTimeControl] = useState<TimeControl>("3+0");
+  const [skillLevel, setSkillLevel] = useState<SkillLevel>("medium");
+  const [isAgentPickerOpen, setIsAgentPickerOpen] = useState(false);
+  const [activeView, setActiveView] = useState<"play" | "statistics">("play");
 
   useEffect(() => {
     void api
@@ -65,17 +132,43 @@ export default function App() {
       .catch(() => setIsBackendOnline(false));
   }, []);
 
-  async function createGame(mode: Game["mode"]): Promise<void> {
+  useEffect(() => {
+    api.setProfileToken(profileSession?.token ?? null);
+  }, [profileSession]);
+
+  function handleAuthenticated(session: ProfileSession): void {
+    window.localStorage.setItem(profileStorageKey, JSON.stringify(session));
+    setProfileSession(session);
+  }
+
+  function logout(): void {
+    window.localStorage.removeItem(profileStorageKey);
+    api.setProfileToken(null);
+    setProfileSession(null);
+    setGame(null);
+    setMoves([]);
+    setViewedMove(null);
+    setActiveView("play");
+    setMessage("Choose an opponent to begin.");
+  }
+
+  async function createGame(
+    mode: Game["mode"],
+    selectedTimeControl: TimeControl,
+    selectedSkillLevel: SkillLevel,
+  ): Promise<void> {
     setIsSubmitting(true);
 
     try {
-      const newGame = await api.createGame(mode);
+      const newGame = await api.createGame(mode, selectedTimeControl, selectedSkillLevel);
       setGame(newGame);
       setMoves([]);
       setViewedMove(null);
+      setIsAgentPickerOpen(false);
+      setActiveView("play");
       setMessage(
-        mode === "human_vs_random"
-          ? "You play White. The random agent plays Black."
+        isComputerGame(mode)
+          ? `You play White. ${computerOpponentNames[mode]} plays Black.`
           : "New game ready. White moves first.",
       );
       setIsBackendOnline(true);
@@ -103,6 +196,19 @@ export default function App() {
       setGame(response.game);
       setMoves((currentMoves) => [...currentMoves, ...response.moves]);
       setViewedMove(null);
+
+      if (
+        isComputerGame(response.game.mode) &&
+        response.game.status === "active" &&
+        response.game.turn !== response.game.human_color
+      ) {
+        setMessage(`${computerOpponentNames[response.game.mode]} is thinking...`);
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 250));
+        const agentResponse = await api.makeAgentMove(response.game.id);
+        setGame(agentResponse.game);
+        setMoves((currentMoves) => [...currentMoves, ...agentResponse.moves]);
+      }
+
       setMessage("");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not play that move.");
@@ -134,41 +240,71 @@ export default function App() {
   const displayedFen = viewedMove?.fen_after ?? game?.fen ?? "";
   const playerColor = game?.human_color ?? "white";
   const materialAdvantage = game ? getMaterialAdvantage(displayedFen, playerColor) : null;
+  const previousMoveIndex = viewedMove
+    ? moves.findIndex((move) => move.ply === viewedMove.ply) - 1
+    : moves.length - 2;
+
+  function viewPreviousMove(): void {
+    if (previousMoveIndex >= 0) {
+      setViewedMove(moves[previousMoveIndex] ?? null);
+    }
+  }
+
+  if (!profileSession) {
+    return <ProfilePage onAuthenticated={handleAuthenticated} />;
+  }
 
   return (
-    <main className="app">
+    <main className={game ? "app app-playing" : "app"}>
       <header className="topbar">
         <a className="brand" href="/">
           ML<span>Chess</span>
         </a>
-        <div className="backend-status" aria-live="polite">
-          <span
-            className={[
-              "status-dot",
-              isBackendOnline === true ? "status-online" : "",
-              isBackendOnline === false ? "status-offline" : "",
-            ]
-              .filter(Boolean)
-              .join(" ")}
-          />
-          {isBackendOnline === null
-            ? "Checking API"
-            : isBackendOnline
-              ? "API connected"
-              : "API unavailable"}
+        <div className="topbar-actions">
+          <button
+            className="topbar-button"
+            onClick={() => setActiveView((view) => (view === "play" ? "statistics" : "play"))}
+            type="button"
+          >
+            {activeView === "play" ? "Statistics" : "Back to play"}
+          </button>
+          <span className="profile-name">{profileSession.profile.display_name}</span>
+          <button className="topbar-button topbar-logout" onClick={logout} type="button">
+            Log out
+          </button>
+          <div className="backend-status" aria-live="polite">
+            <span
+              className={[
+                "status-dot",
+                isBackendOnline === true ? "status-online" : "",
+                isBackendOnline === false ? "status-offline" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+            />
+            {isBackendOnline === null
+              ? "Checking API"
+              : isBackendOnline
+                ? "API connected"
+                : "API unavailable"}
+          </div>
         </div>
       </header>
 
-      <section className="hero">
-        <p className="eyebrow">Full-stack chess playground</p>
-        <h1>Play the game. Build the intelligence.</h1>
-        <p>
-          Play a local game together or face the project&apos;s first, gloriously
-          unpredictable chess agent.
-        </p>
-      </section>
+      {activeView === "play" && !game && (
+        <section className="hero">
+          <p className="eyebrow">Full-stack chess playground</p>
+          <h1>Play the game. Build the intelligence.</h1>
+          <p>
+            Play a local game together or face the project&apos;s first, gloriously
+            unpredictable chess agent.
+          </p>
+        </section>
+      )}
 
-      {game ? (
+      {activeView === "statistics" ? (
+        <StatisticsPanel />
+      ) : game ? (
         <section className="game-layout">
           <div className="board-column">
             <ChessBoard
@@ -190,10 +326,14 @@ export default function App() {
             <div className="game-panel-header">
               <div>
                 <p className="eyebrow">
-                  {game.mode === "human_vs_random" ? "Random agent" : "Local game"}
+                  {computerOpponentNames[game.mode] ?? "Local game"}
                 </p>
                 <div className="player-summary">
-                  <h2>{game.mode === "human_vs_random" ? "You" : "White"}</h2>
+                  <h2>{isComputerGame(game.mode) ? "You" : "White"}</h2>
+                  <span className="time-control-badge">{game.time_control}</span>
+                  {game.skill_level && (
+                    <span className="skill-level-badge">{game.skill_level}</span>
+                  )}
                   {materialAdvantage && (
                     <span
                       className={[
@@ -222,7 +362,7 @@ export default function App() {
                     Live position
                   </button>
                 ) : (
-                  <span>{moves.length} plies</span>
+                  <span>{moves.length === 1 ? "1 move" : `${moves.length} moves`}</span>
                 )}
               </div>
               <MoveList
@@ -234,8 +374,18 @@ export default function App() {
 
             <div className="game-actions">
               <button
+                className="icon-button game-action-undo"
+                disabled={previousMoveIndex < 0}
+                onClick={viewPreviousMove}
+                type="button"
+                aria-label="View previous move"
+                title="View previous move"
+              >
+                <UndoIcon />
+              </button>
+              <button
                 className="icon-button"
-                onClick={() => void createGame(game.mode)}
+                onClick={() => void createGame(game.mode, game.time_control, game.skill_level ?? skillLevel)}
                 type="button"
                 aria-label="Start a new game"
                 title="New game"
@@ -259,22 +409,89 @@ export default function App() {
         <section className="start-card">
           <p className="eyebrow">Ready when you are</p>
           <h2>Choose your opponent</h2>
-          <p>The backend creates the game and validates every move you play.</p>
+          <div className="time-control-picker">
+            <div className="time-control-heading">
+              <ClockIcon />
+              <span>Time control</span>
+            </div>
+            <div className="time-control-options" role="group" aria-label="Time control">
+              {timeControls.map((control) => (
+                <button
+                  aria-pressed={timeControl === control.value}
+                  className={timeControl === control.value ? "selected-time-control" : ""}
+                  key={control.value}
+                  onClick={() => setTimeControl(control.value)}
+                  type="button"
+                >
+                  <strong>{control.value}</strong>
+                  <span>{control.category}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="skill-level-picker">
+            <div className="time-control-heading">
+              <span>Agent skill</span>
+            </div>
+            <div className="skill-level-options" role="group" aria-label="Agent skill level">
+              {skillLevels.map((level) => (
+                <button
+                  aria-pressed={skillLevel === level.value}
+                  className={skillLevel === level.value ? "selected-skill-level" : ""}
+                  key={level.value}
+                  onClick={() => setSkillLevel(level.value)}
+                  type="button"
+                >
+                  <strong>{level.label}</strong>
+                  <span>{level.detail}</span>
+                </button>
+              ))}
+            </div>
+          </div>
           <div className="mode-actions">
             <button
               className="button button-primary"
               disabled={isSubmitting}
-              onClick={() => void createGame("human_vs_human")}
+              onClick={() => void createGame("human_vs_human", timeControl, skillLevel)}
             >
               Play together
             </button>
-            <button
-              className="button button-secondary"
-              disabled={isSubmitting}
-              onClick={() => void createGame("human_vs_random")}
-            >
-              Play random agent
-            </button>
+            <div className="agent-picker">
+              <button
+                aria-expanded={isAgentPickerOpen}
+                className="button button-secondary"
+                disabled={isSubmitting}
+                onClick={() => setIsAgentPickerOpen((isOpen) => !isOpen)}
+                type="button"
+              >
+                Play an agent
+              </button>
+              {isAgentPickerOpen && (
+                <div className="agent-menu" role="menu">
+                  <button
+                    onClick={() => void createGame("human_vs_random", timeControl, skillLevel)}
+                    role="menuitem"
+                    type="button"
+                  >
+                    Random agent
+                  </button>
+                  <button
+                    onClick={() => void createGame("human_vs_minimax", timeControl, skillLevel)}
+                    role="menuitem"
+                    type="button"
+                  >
+                    MinMax
+                  </button>
+                  <button
+                    onClick={() => void createGame("human_vs_alpha_beta", timeControl, skillLevel)}
+                    role="menuitem"
+                    type="button"
+                  >
+                    Alpha-Beta
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
           {message && (
             <p className="notice" aria-live="polite">

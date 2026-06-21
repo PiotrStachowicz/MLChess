@@ -201,6 +201,8 @@ export function ChessBoard({
           const isSelected = square === selectedSquare;
           const isLegalMove = legalDestinations.has(square);
           const isLegalCapture = isLegalMove && piece !== null;
+          const isCheckedKing =
+            game.is_in_check && piece?.toLowerCase() === "k" && isPieceForTurn(piece, game.turn);
           const isDark = (Math.floor(index / 8) + (index % 8)) % 2 === 1;
           const showRank = index % 8 === 0;
           const showFile = index >= 56;
@@ -213,6 +215,7 @@ export function ChessBoard({
                 isSelected ? "square-selected" : "",
                 isLegalMove ? "square-legal-move" : "",
                 isLegalCapture ? "square-legal-capture" : "",
+                isCheckedKing ? "square-king-in-check" : "",
               ]
                 .filter(Boolean)
                 .join(" ")}

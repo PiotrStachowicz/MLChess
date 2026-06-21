@@ -5,16 +5,24 @@ from uuid import UUID, uuid4
 import chess
 
 from app.models.game import (
+    TIME_CONTROL_SECONDS,
     CreateGameRequest,
     GameMode,
     GameResponse,
     GameStatus,
     GameTerminationReason,
     PlayerColor,
+    SkillLevel,
+    TimeControl,
 )
 from app.models.move import LegalMovesResponse, MoveHistoryEntry, MoveRequest, MoveResponse
+from app.models.statistics import AgentGameStatistics, AgentKind
+from app.services.agents.alpha_beta_agent import AlphaBetaAgent
+from app.services.agents.base import ChessAgent
+from app.services.agents.minimax_agent import MinimaxAgent
 from app.services.agents.random_agent import RandomAgent
 from app.services.chess_service import ChessService
+from app.services.db_service import DBService
 
 
 class GameNotFoundError(LookupError):
@@ -34,55 +42,80 @@ class GameSession:
     id: UUID
     mode: GameMode
     chess960: bool
+    time_control: TimeControl
+    skill_level: SkillLevel
     chess_service: ChessService
     created_at: datetime
     updated_at: datetime
+    player_id: UUID | None = None
     human_color: PlayerColor | None = None
-    random_agent: RandomAgent | None = None
+    computer_agent: ChessAgent | None = None
     status: GameStatus = GameStatus.ACTIVE
     winner: PlayerColor | None = None
     termination_reason: GameTerminationReason | None = None
     moves: list[MoveHistoryEntry] = field(default_factory=list)
+    white_time_seconds: float = 0
+    black_time_seconds: float = 0
+    clock_started_at: datetime | None = None
 
 
 class GameService:
-    def __init__(self) -> None:
+    def __init__(self, db_service: DBService | None = None) -> None:
         self._games: dict[UUID, GameSession] = {}
+        self._db_service = db_service
 
-    def create_game(self, request: CreateGameRequest) -> GameResponse:
+    def create_game(
+        self,
+        request: CreateGameRequest,
+        player_id: UUID | None = None,
+    ) -> GameResponse:
         now = self._now()
         game_id = uuid4()
-        human_color = PlayerColor.WHITE if request.mode is GameMode.HUMAN_VS_RANDOM else None
+        human_color = PlayerColor.WHITE if request.mode is not GameMode.HUMAN_VS_HUMAN else None
+        base_seconds, _ = TIME_CONTROL_SECONDS[request.time_control]
         session = GameSession(
             id=game_id,
             mode=request.mode,
             chess960=request.chess960,
+            time_control=request.time_control,
+            skill_level=request.skill_level,
             chess_service=ChessService(chess960=request.chess960),
             created_at=now,
             updated_at=now,
+            player_id=player_id,
             human_color=human_color,
-            random_agent=RandomAgent() if request.mode is GameMode.HUMAN_VS_RANDOM else None,
+            computer_agent=self._create_agent(request.mode, request.skill_level),
+            white_time_seconds=base_seconds,
+            black_time_seconds=base_seconds,
+            clock_started_at=now,
         )
         self._games[game_id] = session
 
         return self._to_game_response(session)
 
     def get_game(self, game_id: UUID) -> GameResponse:
-        return self._to_game_response(self._get_session(game_id))
+        session = self._get_session(game_id)
+        self._sync_clock(session)
+        return self._to_game_response(session)
 
     def make_move(self, game_id: UUID, request: MoveRequest) -> MoveResponse:
         session = self._get_active_session(game_id)
 
-        if self._is_random_agent_turn(session):
-            raise NotPlayerTurnError("Wait for the random agent to make its move.")
+        if self._is_computer_agent_turn(session):
+            raise NotPlayerTurnError("Wait for the computer player to make its move.")
 
-        moves = [self._play_move(session, request.uci)]
+        move = self._play_move(session, request.uci)
+        return MoveResponse(moves=[move], game=self._to_game_response(session))
 
-        if session.status is GameStatus.ACTIVE and self._is_random_agent_turn(session):
-            random_move = session.random_agent.select_move(session.chess_service.board)
-            moves.append(self._play_move(session, random_move.uci()))
+    def make_agent_move(self, game_id: UUID) -> MoveResponse:
+        session = self._get_active_session(game_id)
 
-        return MoveResponse(moves=moves, game=self._to_game_response(session))
+        if not self._is_computer_agent_turn(session):
+            raise NotPlayerTurnError("It is not the computer player's turn.")
+
+        computer_move = session.computer_agent.select_move(session.chess_service.board)
+        move = self._play_move(session, computer_move.uci())
+        return MoveResponse(moves=[move], game=self._to_game_response(session))
 
     def get_legal_moves(self, game_id: UUID) -> LegalMovesResponse:
         session = self._get_active_session(game_id)
@@ -92,12 +125,13 @@ class GameService:
         session = self._get_active_session(game_id)
 
         if session.human_color is not None and color is not session.human_color:
-            raise NotPlayerTurnError("Only the human player can resign a random-agent game.")
+            raise NotPlayerTurnError("Only the human player can resign a computer game.")
 
         session.status = GameStatus.RESIGNED
         session.winner = self._opposite_color(color)
         session.termination_reason = GameTerminationReason.RESIGNATION
         session.updated_at = self._now()
+        self._save_agent_statistics(session)
 
         return self._to_game_response(session)
 
@@ -109,11 +143,42 @@ class GameService:
 
     def _get_active_session(self, game_id: UUID) -> GameSession:
         session = self._get_session(game_id)
+        self._sync_clock(session)
 
         if session.status is not GameStatus.ACTIVE:
             raise GameFinishedError("This game has already finished.")
 
         return session
+
+    def _sync_clock(self, session: GameSession) -> None:
+        if session.status is not GameStatus.ACTIVE or session.clock_started_at is None:
+            return
+
+        now = self._now()
+        elapsed_seconds = (now - session.clock_started_at).total_seconds()
+
+        if elapsed_seconds <= 0:
+            return
+
+        active_color = self._to_player_color(session.chess_service.turn_is_white)
+
+        if active_color is PlayerColor.WHITE:
+            session.white_time_seconds = max(0, session.white_time_seconds - elapsed_seconds)
+            remaining_seconds = session.white_time_seconds
+        else:
+            session.black_time_seconds = max(0, session.black_time_seconds - elapsed_seconds)
+            remaining_seconds = session.black_time_seconds
+
+        session.clock_started_at = now
+
+        if remaining_seconds > 0:
+            return
+
+        session.status = GameStatus.TIME_FORFEIT
+        session.winner = self._opposite_color(active_color)
+        session.termination_reason = GameTerminationReason.TIME_FORFEIT
+        session.updated_at = now
+        self._save_agent_statistics(session)
 
     def _to_game_response(self, session: GameSession) -> GameResponse:
         return GameResponse(
@@ -121,8 +186,13 @@ class GameService:
             mode=session.mode,
             human_color=session.human_color,
             chess960=session.chess960,
+            time_control=session.time_control,
+            skill_level=session.skill_level if session.computer_agent is not None else None,
+            white_time_seconds=session.white_time_seconds,
+            black_time_seconds=session.black_time_seconds,
             fen=session.chess_service.fen,
             turn=self._to_player_color(session.chess_service.turn_is_white),
+            is_in_check=session.chess_service.is_in_check,
             status=session.status,
             winner=session.winner,
             termination_reason=session.termination_reason,
@@ -133,6 +203,14 @@ class GameService:
     def _play_move(self, session: GameSession, uci: str) -> MoveHistoryEntry:
         played_by_white, san, fen_after = session.chess_service.play_uci_move(uci)
         timestamp = self._now()
+        _, increment_seconds = TIME_CONTROL_SECONDS[session.time_control]
+
+        if played_by_white:
+            session.white_time_seconds += increment_seconds
+        else:
+            session.black_time_seconds += increment_seconds
+
+        session.clock_started_at = timestamp
         move = MoveHistoryEntry(
             ply=session.chess_service.ply,
             color=self._to_player_color(played_by_white),
@@ -147,13 +225,68 @@ class GameService:
 
         return move
 
-    def _is_random_agent_turn(self, session: GameSession) -> bool:
+    def _is_computer_agent_turn(self, session: GameSession) -> bool:
         return (
-            session.random_agent is not None
+            session.computer_agent is not None
             and session.human_color is not None
             and self._to_player_color(session.chess_service.turn_is_white)
             is not session.human_color
         )
+
+    @staticmethod
+    def _create_agent(mode: GameMode, skill_level: SkillLevel) -> ChessAgent | None:
+        agents: dict[GameMode, ChessAgent] = {
+            GameMode.HUMAN_VS_RANDOM: RandomAgent(skill_level),
+            GameMode.HUMAN_VS_MINIMAX: MinimaxAgent(skill_level),
+            GameMode.HUMAN_VS_ALPHA_BETA: AlphaBetaAgent(skill_level),
+        }
+
+        return agents.get(mode)
+
+    @staticmethod
+    def _agent_kind(mode: GameMode) -> AgentKind | None:
+        agent_kinds = {
+            GameMode.HUMAN_VS_RANDOM: AgentKind.RANDOM,
+            GameMode.HUMAN_VS_MINIMAX: AgentKind.MINIMAX,
+            GameMode.HUMAN_VS_ALPHA_BETA: AgentKind.ALPHA_BETA,
+        }
+
+        return agent_kinds.get(mode)
+
+    def _save_agent_statistics(self, session: GameSession) -> None:
+        if (
+            self._db_service is None
+            or session.computer_agent is None
+            or session.human_color is None
+            or session.player_id is None
+        ):
+            return
+
+        agent = self._agent_kind(session.mode)
+
+        if agent is None:
+            return
+
+        total_plies = len(session.moves)
+        statistics = AgentGameStatistics(
+            game_id=session.id,
+            player_id=session.player_id,
+            agent=agent,
+            time_control=session.time_control,
+            human_color=session.human_color,
+            winner=session.winner,
+            termination_reason=session.termination_reason,
+            total_plies=total_plies,
+            total_moves=(total_plies + 1) // 2,
+            outcome_ply=total_plies if session.winner is not None else None,
+            started_at=session.created_at,
+            finished_at=session.updated_at,
+            duration_seconds=(session.updated_at - session.created_at).total_seconds(),
+            final_fen=session.chess_service.fen,
+            white_time_seconds=session.white_time_seconds,
+            black_time_seconds=session.black_time_seconds,
+        )
+        self._db_service.save_agent_game_statistics(statistics)
 
     def _update_game_outcome(self, session: GameSession) -> None:
         outcome = session.chess_service.outcome()
@@ -163,6 +296,7 @@ class GameService:
 
         session.status, session.termination_reason = self._to_game_end_state(outcome)
         session.winner = None if outcome.winner is None else self._to_player_color(outcome.winner)
+        self._save_agent_statistics(session)
 
     @staticmethod
     def _to_game_end_state(

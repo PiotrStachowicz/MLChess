@@ -1,0 +1,289 @@
+import hashlib
+import hmac
+import secrets
+import sqlite3
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from uuid import UUID, uuid4
+
+from app.models.profile import PlayerProfile, ProfileSession
+from app.models.statistics import AgentGameStatistics, AgentKind
+
+
+class ProfileAlreadyExistsError(ValueError):
+    pass
+
+
+class DBService:
+    """SQLite-backed persistence for completed computer-agent game statistics."""
+
+    def __init__(self, database_url: str) -> None:
+        self._database_path = self._parse_sqlite_url(database_url)
+
+    def initialize(self) -> None:
+        if self._database_path != ":memory:":
+            Path(self._database_path).parent.mkdir(parents=True, exist_ok=True)
+
+        with self._connect() as connection:
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS agent_game_statistics (
+                    game_id TEXT PRIMARY KEY,
+                    player_id TEXT,
+                    agent TEXT NOT NULL,
+                    time_control TEXT NOT NULL,
+                    human_color TEXT NOT NULL,
+                    winner TEXT,
+                    termination_reason TEXT NOT NULL,
+                    total_plies INTEGER NOT NULL,
+                    total_moves INTEGER NOT NULL,
+                    outcome_ply INTEGER,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT NOT NULL,
+                    duration_seconds REAL NOT NULL,
+                    final_fen TEXT NOT NULL,
+                    white_time_seconds REAL NOT NULL,
+                    black_time_seconds REAL NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS player_profiles (
+                    id TEXT PRIMARY KEY,
+                    display_name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    password_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS profile_sessions (
+                    token TEXT PRIMARY KEY,
+                    player_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (player_id) REFERENCES player_profiles(id)
+                )
+                """
+            )
+            columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(agent_game_statistics)").fetchall()
+            }
+
+            if "player_id" not in columns:
+                connection.execute("ALTER TABLE agent_game_statistics ADD COLUMN player_id TEXT")
+
+    def create_profile(self, display_name: str, password: str) -> ProfileSession:
+        profile = PlayerProfile(id=uuid4(), display_name=display_name, created_at=datetime.now(UTC))
+
+        try:
+            with self._connect() as connection:
+                connection.execute(
+                    """
+                    INSERT INTO player_profiles (id, display_name, password_hash, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        str(profile.id),
+                        profile.display_name,
+                        self._hash_password(password),
+                        profile.created_at.isoformat(),
+                    ),
+                )
+        except sqlite3.IntegrityError as error:
+            raise ProfileAlreadyExistsError("That player name is already taken.") from error
+
+        return self._create_session(profile)
+
+    def authenticate_profile(self, display_name: str, password: str) -> ProfileSession | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT id, display_name, password_hash, created_at
+                FROM player_profiles
+                WHERE display_name = ?
+                """,
+                (display_name,),
+            ).fetchone()
+
+        if row is None or not self._verify_password(password, row["password_hash"]):
+            return None
+
+        profile = PlayerProfile.model_validate(
+            {
+                "id": row["id"],
+                "display_name": row["display_name"],
+                "created_at": row["created_at"],
+            }
+        )
+        return self._create_session(profile)
+
+    def get_profile_for_session(self, token: str) -> PlayerProfile | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT player_profiles.id, player_profiles.display_name, player_profiles.created_at
+                FROM profile_sessions
+                JOIN player_profiles ON player_profiles.id = profile_sessions.player_id
+                WHERE profile_sessions.token = ?
+                """,
+                (token,),
+            ).fetchone()
+
+        return PlayerProfile.model_validate(dict(row)) if row is not None else None
+
+    def save_agent_game_statistics(self, statistics: AgentGameStatistics) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO agent_game_statistics (
+                    game_id, player_id, agent, time_control, human_color, winner,
+                    termination_reason,
+                    total_plies, total_moves, outcome_ply, started_at, finished_at,
+                    duration_seconds, final_fen, white_time_seconds, black_time_seconds
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(game_id) DO UPDATE SET
+                    player_id = excluded.player_id,
+                    agent = excluded.agent,
+                    time_control = excluded.time_control,
+                    human_color = excluded.human_color,
+                    winner = excluded.winner,
+                    termination_reason = excluded.termination_reason,
+                    total_plies = excluded.total_plies,
+                    total_moves = excluded.total_moves,
+                    outcome_ply = excluded.outcome_ply,
+                    started_at = excluded.started_at,
+                    finished_at = excluded.finished_at,
+                    duration_seconds = excluded.duration_seconds,
+                    final_fen = excluded.final_fen,
+                    white_time_seconds = excluded.white_time_seconds,
+                    black_time_seconds = excluded.black_time_seconds
+                """,
+                self._to_row(statistics),
+            )
+
+    def get_agent_game_statistics(self, game_id: UUID) -> AgentGameStatistics | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM agent_game_statistics WHERE game_id = ?",
+                (str(game_id),),
+            ).fetchone()
+
+        return self._to_statistics(row) if row is not None else None
+
+    def list_agent_game_statistics(
+        self,
+        player_id: UUID | None = None,
+        agent: AgentKind | None = None,
+        from_date: date | None = None,
+        to_date: date | None = None,
+        limit: int = 100,
+    ) -> list[AgentGameStatistics]:
+        if limit < 1:
+            raise ValueError("limit must be at least 1.")
+
+        query = "SELECT * FROM agent_game_statistics"
+        conditions: list[str] = []
+        parameters: list[str | int] = []
+
+        if player_id is not None:
+            conditions.append("player_id = ?")
+            parameters.append(str(player_id))
+
+        if agent is not None:
+            conditions.append("agent = ?")
+            parameters.append(agent.value)
+
+        if from_date is not None:
+            conditions.append("finished_at >= ?")
+            parameters.append(from_date.isoformat())
+
+        if to_date is not None:
+            conditions.append("finished_at < ?")
+            parameters.append((to_date + timedelta(days=1)).isoformat())
+
+        if conditions:
+            query += " WHERE " + " AND ".join(conditions)
+
+        query += " ORDER BY finished_at DESC LIMIT ?"
+        parameters.append(limit)
+
+        with self._connect() as connection:
+            rows = connection.execute(query, parameters).fetchall()
+
+        return [self._to_statistics(row) for row in rows]
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self._database_path)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def _create_session(self, profile: PlayerProfile) -> ProfileSession:
+        token = secrets.token_urlsafe(32)
+
+        with self._connect() as connection:
+            connection.execute(
+                "INSERT INTO profile_sessions (token, player_id, created_at) VALUES (?, ?, ?)",
+                (token, str(profile.id), datetime.now(UTC).isoformat()),
+            )
+
+        return ProfileSession(profile=profile, token=token)
+
+    @staticmethod
+    def _hash_password(password: str) -> str:
+        salt = secrets.token_bytes(16)
+        password_hash = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)
+        return f"{salt.hex()}${password_hash.hex()}"
+
+    @staticmethod
+    def _verify_password(password: str, stored_value: str) -> bool:
+        salt_hex, password_hash_hex = stored_value.split("$", maxsplit=1)
+        computed_hash = hashlib.scrypt(
+            password.encode(),
+            salt=bytes.fromhex(salt_hex),
+            n=2**14,
+            r=8,
+            p=1,
+        )
+        return hmac.compare_digest(computed_hash.hex(), password_hash_hex)
+
+    @staticmethod
+    def _parse_sqlite_url(database_url: str) -> str:
+        prefix = "sqlite:///"
+
+        if not database_url.startswith(prefix):
+            raise ValueError("DBService currently supports sqlite:/// database URLs only.")
+
+        database_path = database_url.removeprefix(prefix)
+
+        if not database_path:
+            raise ValueError("SQLite database URL must include a database path.")
+
+        return database_path
+
+    @staticmethod
+    def _to_row(statistics: AgentGameStatistics) -> tuple[object, ...]:
+        return (
+            str(statistics.game_id),
+            str(statistics.player_id),
+            statistics.agent.value,
+            statistics.time_control.value,
+            statistics.human_color.value,
+            statistics.winner.value if statistics.winner is not None else None,
+            statistics.termination_reason.value,
+            statistics.total_plies,
+            statistics.total_moves,
+            statistics.outcome_ply,
+            statistics.started_at.isoformat(),
+            statistics.finished_at.isoformat(),
+            statistics.duration_seconds,
+            statistics.final_fen,
+            statistics.white_time_seconds,
+            statistics.black_time_seconds,
+        )
+
+    @staticmethod
+    def _to_statistics(row: sqlite3.Row) -> AgentGameStatistics:
+        return AgentGameStatistics.model_validate(dict(row))
