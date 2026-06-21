@@ -64,7 +64,7 @@ def evaluate(
     if board.is_checkmate():
         return -MATE_SCORE if board.turn == perspective else MATE_SCORE
 
-    if board.is_game_over(claim_draw=True):
+    if board.is_stalemate() or board.is_insufficient_material():
         return 0
 
     middlegame_score = _material_score(board, MIDDLEGAME_VALUES)

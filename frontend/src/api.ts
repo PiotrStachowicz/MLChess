@@ -1,12 +1,16 @@
 import type {
   AgentKind,
   AgentStatisticsResponse,
+  BotVsBotGameStatistics,
+  BotVsBotStatisticsResponse,
   Game,
   LegalMovesResponse,
   MoveResponse,
   PlayerColor,
   ProfileSession,
   SkillLevel,
+  SimulationMoveResponse,
+  SimulationState,
   TimeControl,
 } from "./types";
 
@@ -75,6 +79,20 @@ export const api = {
     const suffix = query.size > 0 ? "?" + query.toString() : "";
     return request<AgentStatisticsResponse>("/statistics/agents/" + agent + suffix);
   },
+  simulateGame: (configuration: {
+    white_agent: AgentKind;
+    black_agent: AgentKind;
+    white_skill_level: SkillLevel;
+    black_skill_level: SkillLevel;
+    time_control: TimeControl;
+  }) =>
+    request<SimulationState>("/simulations", {
+      method: "POST",
+      body: JSON.stringify(configuration),
+    }),
+  playSimulationMove: (simulationId: string) =>
+    request<SimulationMoveResponse>("/simulations/" + simulationId + "/moves", { method: "POST" }),
+  getSimulationStatistics: () => request<BotVsBotStatisticsResponse>("/simulations"),
   resignGame: (gameId: string, color: PlayerColor) =>
     request<Game>("/games/" + gameId + "/resign", {
       method: "POST",

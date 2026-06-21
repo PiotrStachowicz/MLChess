@@ -21,6 +21,7 @@ class AgentGameStatistics(BaseModel):
     game_id: UUID
     player_id: UUID
     agent: AgentKind
+    opening: str = Field(default="Other", min_length=1, max_length=80)
     time_control: TimeControl
     human_color: PlayerColor
     winner: PlayerColor | None = None

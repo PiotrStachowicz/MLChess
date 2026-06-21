@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from app.models.profile import PlayerProfile, ProfileSession
+from app.models.simulation import BotVsBotGameStatistics
 from app.models.statistics import AgentGameStatistics, AgentKind
 
 
@@ -31,6 +32,7 @@ class DBService:
                     game_id TEXT PRIMARY KEY,
                     player_id TEXT,
                     agent TEXT NOT NULL,
+                    opening TEXT NOT NULL DEFAULT 'Other',
                     time_control TEXT NOT NULL,
                     human_color TEXT NOT NULL,
                     winner TEXT,
@@ -44,6 +46,28 @@ class DBService:
                     final_fen TEXT NOT NULL,
                     white_time_seconds REAL NOT NULL,
                     black_time_seconds REAL NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS bot_vs_bot_statistics (
+                    game_id TEXT PRIMARY KEY,
+                    player_id TEXT NOT NULL,
+                    white_agent TEXT NOT NULL,
+                    black_agent TEXT NOT NULL,
+                    white_skill_level TEXT NOT NULL,
+                    black_skill_level TEXT NOT NULL,
+                    time_control TEXT NOT NULL,
+                    opening TEXT NOT NULL,
+                    winner TEXT,
+                    termination_reason TEXT NOT NULL,
+                    total_plies INTEGER NOT NULL,
+                    total_moves INTEGER NOT NULL,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT NOT NULL,
+                    duration_seconds REAL NOT NULL,
+                    final_fen TEXT NOT NULL
                 )
                 """
             )
@@ -74,6 +98,12 @@ class DBService:
 
             if "player_id" not in columns:
                 connection.execute("ALTER TABLE agent_game_statistics ADD COLUMN player_id TEXT")
+
+            if "opening" not in columns:
+                connection.execute(
+                    "ALTER TABLE agent_game_statistics "
+                    "ADD COLUMN opening TEXT NOT NULL DEFAULT 'Other'"
+                )
 
     def create_profile(self, display_name: str, password: str) -> ProfileSession:
         profile = PlayerProfile(id=uuid4(), display_name=display_name, created_at=datetime.now(UTC))
@@ -139,14 +169,15 @@ class DBService:
             connection.execute(
                 """
                 INSERT INTO agent_game_statistics (
-                    game_id, player_id, agent, time_control, human_color, winner,
+                    game_id, player_id, agent, opening, time_control, human_color, winner,
                     termination_reason,
                     total_plies, total_moves, outcome_ply, started_at, finished_at,
                     duration_seconds, final_fen, white_time_seconds, black_time_seconds
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(game_id) DO UPDATE SET
                     player_id = excluded.player_id,
                     agent = excluded.agent,
+                    opening = excluded.opening,
                     time_control = excluded.time_control,
                     human_color = excluded.human_color,
                     winner = excluded.winner,
@@ -172,6 +203,37 @@ class DBService:
             ).fetchone()
 
         return self._to_statistics(row) if row is not None else None
+
+    def save_bot_vs_bot_statistics(self, statistics: BotVsBotGameStatistics) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO bot_vs_bot_statistics (
+                    game_id, player_id, white_agent, black_agent, white_skill_level,
+                    black_skill_level, time_control, opening, winner, termination_reason,
+                    total_plies, total_moves, started_at, finished_at, duration_seconds, final_fen
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                self._to_bot_vs_bot_row(statistics),
+            )
+
+    def list_bot_vs_bot_statistics(
+        self,
+        player_id: UUID,
+        limit: int = 100,
+    ) -> list[BotVsBotGameStatistics]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM bot_vs_bot_statistics
+                WHERE player_id = ?
+                ORDER BY finished_at DESC
+                LIMIT ?
+                """,
+                (str(player_id), limit),
+            ).fetchall()
+
+        return [BotVsBotGameStatistics.model_validate(dict(row)) for row in rows]
 
     def list_agent_game_statistics(
         self,
@@ -269,6 +331,7 @@ class DBService:
             str(statistics.game_id),
             str(statistics.player_id),
             statistics.agent.value,
+            statistics.opening,
             statistics.time_control.value,
             statistics.human_color.value,
             statistics.winner.value if statistics.winner is not None else None,
@@ -287,3 +350,24 @@ class DBService:
     @staticmethod
     def _to_statistics(row: sqlite3.Row) -> AgentGameStatistics:
         return AgentGameStatistics.model_validate(dict(row))
+
+    @staticmethod
+    def _to_bot_vs_bot_row(statistics: BotVsBotGameStatistics) -> tuple[object, ...]:
+        return (
+            str(statistics.game_id),
+            str(statistics.player_id),
+            statistics.white_agent.value,
+            statistics.black_agent.value,
+            statistics.white_skill_level.value,
+            statistics.black_skill_level.value,
+            statistics.time_control.value,
+            statistics.opening,
+            statistics.winner.value if statistics.winner is not None else None,
+            statistics.termination_reason.value,
+            statistics.total_plies,
+            statistics.total_moves,
+            statistics.started_at.isoformat(),
+            statistics.finished_at.isoformat(),
+            statistics.duration_seconds,
+            statistics.final_fen,
+        )

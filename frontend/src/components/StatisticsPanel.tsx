@@ -59,6 +59,88 @@ function getGameResult(winner: string | null, humanColor: string): string {
   return winner === humanColor ? "You won" : "Agent won";
 }
 
+function formatTermination(reason: string): string {
+  const labels: Record<string, string> = {
+    checkmate: "Checkmate",
+    stalemate: "Stalemate",
+    insufficient_material: "Insufficient material",
+    threefold_repetition: "Threefold repetition",
+    fivefold_repetition: "Fivefold repetition",
+    fifty_move_rule: "Fifty-move rule",
+    seventyfive_move_rule: "Seventy-five-move rule",
+    resignation: "Resignation",
+    time_forfeit: "Time forfeit",
+  };
+
+  return labels[reason] ?? reason;
+}
+
+function getBestWinStreak(games: AgentGameStatistics[]): number {
+  let best = 0;
+  let current = 0;
+
+  for (const game of [...games].sort((a, b) => a.finished_at.localeCompare(b.finished_at))) {
+    if (game.winner === game.human_color) {
+      current += 1;
+      best = Math.max(best, current);
+    } else {
+      current = 0;
+    }
+  }
+
+  return best;
+}
+
+function getMostCommonEnding(games: AgentGameStatistics[]): string {
+  const counts = new Map<string, number>();
+
+  for (const game of games) {
+    counts.set(game.termination_reason, (counts.get(game.termination_reason) ?? 0) + 1);
+  }
+
+  const reason = [...counts.entries()].sort(([, firstCount], [, secondCount]) => secondCount - firstCount)[0]?.[0];
+  return reason ? formatTermination(reason) : "—";
+}
+
+function getMostPopularOpening(games: AgentGameStatistics[]): string {
+  const counts = new Map<string, number>();
+
+  for (const game of games) {
+    if (game.opening !== "Other") {
+      counts.set(game.opening, (counts.get(game.opening) ?? 0) + 1);
+    }
+  }
+
+  return (
+    [...counts.entries()].sort(([, firstCount], [, secondCount]) => secondCount - firstCount)[0]?.[0] ??
+    "—"
+  );
+}
+
+function TimeControlChart({ games }: { games: AgentGameStatistics[] }) {
+  const counts = new Map<string, number>();
+  for (const game of games) {
+    counts.set(game.time_control, (counts.get(game.time_control) ?? 0) + 1);
+  }
+  const entries = [...counts.entries()].sort(([first], [second]) => first.localeCompare(second));
+  const maxCount = Math.max(...entries.map(([, count]) => count), 1);
+
+  return (
+    <section className="statistics-chart" aria-label="Games by time control chart">
+      <div className="chart-heading"><h2>Time controls</h2><span>games played</span></div>
+      <div className="result-bars time-control-bars">
+        {entries.map(([timeControl, count]) => (
+          <div className="result-bar-row" key={timeControl}>
+            <span>{timeControl}</span>
+            <div className="result-bar-track"><i style={{ width: `${Math.round((count / maxCount) * 100)}%` }} /></div>
+            <strong>{count}</strong>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function percentage(value: number, total: number): string {
   return total === 0 ? "0%" : `${Math.round((value / total) * 100)}%`;
 }
@@ -100,15 +182,24 @@ function LengthTrend({ games }: { games: AgentGameStatistics[] }) {
   return (
     <section className="statistics-chart" aria-label="Game length trend chart">
       <div className="chart-heading"><h2>Game length</h2><span>last {points.length} games</span></div>
-      <svg className="length-trend" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Moves played per game">
-        <path className="trend-grid" d="M5 14H95M5 51H95M5 88H95" />
-        <path className="trend-line" d={path} />
+      <div className="trend-plot">
+        <svg className="length-trend" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Moves played per game">
+          <path className="trend-grid" d="M5 14H95M5 51H95M5 88H95" vectorEffect="non-scaling-stroke" />
+          <path className="trend-line" d={path} vectorEffect="non-scaling-stroke" />
+        </svg>
         {points.map((game, index) => {
           const x = points.length === 1 ? 50 : 5 + (index / (points.length - 1)) * 90;
           const y = 88 - (game.total_moves / maxMoves) * 74;
-          return <circle cx={x} cy={y} key={game.game_id} r="1.8" />;
+          return (
+            <span
+              aria-hidden="true"
+              className="trend-point"
+              key={game.game_id}
+              style={{ left: `${x}%`, top: `${y}%` }}
+            />
+          );
         })}
-      </svg>
+      </div>
       <div className="trend-labels"><span>Older</span><span>Peak: {maxMoves} moves</span><span>Newest</span></div>
     </section>
   );
@@ -169,6 +260,11 @@ export function StatisticsPanel() {
   const fastestHumanWin = statistics?.games
     .filter((game) => game.winner === game.human_color)
     .reduce<AgentGameStatistics | null>((fastest, game) => !fastest || game.total_moves < fastest.total_moves ? game : fastest, null);
+  const longestGame = statistics?.games
+    .reduce<AgentGameStatistics | null>((longest, game) => !longest || game.total_moves > longest.total_moves ? game : longest, null);
+  const winStreak = statistics ? getBestWinStreak(statistics.games) : 0;
+  const mostCommonEnding = statistics ? getMostCommonEnding(statistics.games) : "—";
+  const mostPopularOpening = statistics ? getMostPopularOpening(statistics.games) : "—";
 
   return (
     <section className="statistics-panel">
@@ -270,11 +366,28 @@ export function StatisticsPanel() {
               <span>Fastest win</span>
               <strong>{fastestHumanWin ? `${fastestHumanWin.total_moves} moves` : "—"}</strong>
             </div>
+            <div>
+              <span>Longest game</span>
+              <strong>{longestGame ? `${longestGame.total_moves} moves` : "—"}</strong>
+            </div>
+            <div>
+              <span>Best win streak</span>
+              <strong>{winStreak}</strong>
+            </div>
+            <div>
+              <span>Common ending</span>
+              <strong className="statistics-text-value">{mostCommonEnding}</strong>
+            </div>
+            <div>
+              <span>Popular opening</span>
+              <strong className="statistics-text-value">{mostPopularOpening}</strong>
+            </div>
           </div>
 
           <div className="statistics-charts">
             <ResultChart summary={summary} />
             {statistics.games.length > 0 && <LengthTrend games={statistics.games} />}
+            {statistics.games.length > 0 && <TimeControlChart games={statistics.games} />}
           </div>
 
           {statistics.games.length === 0 ? (

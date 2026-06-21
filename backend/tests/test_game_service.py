@@ -38,4 +38,11 @@ def test_finished_agent_games_are_saved_to_the_database(tmp_path) -> None:
     assert statistics is not None
     assert statistics.player_id == player_id
     assert statistics.agent.value == "random"
+    assert statistics.opening in {
+        "Italian Game",
+        "Ruy Lopez",
+        "Sicilian Defence",
+        "Caro-Kann Defence",
+        "French Defence",
+    }
     assert statistics.total_plies == 2

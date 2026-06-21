@@ -16,10 +16,17 @@ from app.models.game import (
     TimeControl,
 )
 from app.models.move import LegalMovesResponse, MoveHistoryEntry, MoveRequest, MoveResponse
+from app.models.simulation import (
+    BotVsBotGameStatistics,
+    SimulateGameRequest,
+    SimulationMoveResponse,
+    SimulationState,
+)
 from app.models.statistics import AgentGameStatistics, AgentKind
 from app.services.agents.alpha_beta_agent import AlphaBetaAgent
 from app.services.agents.base import ChessAgent
 from app.services.agents.minimax_agent import MinimaxAgent
+from app.services.agents.opening_book import get_opening_name
 from app.services.agents.random_agent import RandomAgent
 from app.services.chess_service import ChessService
 from app.services.db_service import DBService
@@ -59,9 +66,22 @@ class GameSession:
     clock_started_at: datetime | None = None
 
 
+@dataclass
+class SimulationSession:
+    id: UUID
+    request: SimulateGameRequest
+    player_id: UUID
+    chess_service: ChessService
+    white_agent: ChessAgent
+    black_agent: ChessAgent
+    started_at: datetime
+    moves: list[MoveHistoryEntry] = field(default_factory=list)
+
+
 class GameService:
     def __init__(self, db_service: DBService | None = None) -> None:
         self._games: dict[UUID, GameSession] = {}
+        self._simulations: dict[UUID, SimulationSession] = {}
         self._db_service = db_service
 
     def create_game(
@@ -117,6 +137,110 @@ class GameService:
         move = self._play_move(session, computer_move.uci())
         return MoveResponse(moves=[move], game=self._to_game_response(session))
 
+    def simulate_game(
+        self,
+        request: SimulateGameRequest,
+        player_id: UUID,
+    ) -> BotVsBotGameStatistics:
+        started_at = self._now()
+        chess_service = ChessService()
+        white_agent = self._create_agent_by_kind(request.white_agent, request.white_skill_level)
+        black_agent = self._create_agent_by_kind(request.black_agent, request.black_skill_level)
+        moves: list[MoveHistoryEntry] = []
+
+        while chess_service.outcome() is None:
+            agent = white_agent if chess_service.turn_is_white else black_agent
+            uci = agent.select_move(chess_service.board).uci()
+            played_by_white, san, fen_after = chess_service.play_uci_move(uci)
+            moves.append(
+                MoveHistoryEntry(
+                    ply=chess_service.ply,
+                    color=self._to_player_color(played_by_white),
+                    uci=uci,
+                    san=san,
+                    fen_after=fen_after,
+                    timestamp=self._now(),
+                )
+            )
+
+        finished_at = self._now()
+        outcome = chess_service.outcome()
+        if outcome is None:
+            raise RuntimeError("Simulation ended without a chess outcome.")
+
+        _, termination_reason = self._to_game_end_state(outcome)
+        winner = None if outcome.winner is None else self._to_player_color(outcome.winner)
+
+        statistics = BotVsBotGameStatistics(
+            game_id=uuid4(),
+            player_id=player_id,
+            white_agent=request.white_agent,
+            black_agent=request.black_agent,
+            white_skill_level=request.white_skill_level,
+            black_skill_level=request.black_skill_level,
+            time_control=request.time_control,
+            opening=get_opening_name([move.uci for move in moves]),
+            winner=winner,
+            termination_reason=termination_reason,
+            total_plies=len(moves),
+            total_moves=(len(moves) + 1) // 2,
+            started_at=started_at,
+            finished_at=finished_at,
+            duration_seconds=(finished_at - started_at).total_seconds(),
+            final_fen=chess_service.fen,
+        )
+        if self._db_service is not None:
+            self._db_service.save_bot_vs_bot_statistics(statistics)
+
+        return statistics
+
+    def start_simulation(self, request: SimulateGameRequest, player_id: UUID) -> SimulationState:
+        started_at = self._now()
+        session = SimulationSession(
+            id=uuid4(),
+            request=request,
+            player_id=player_id,
+            chess_service=ChessService(),
+            white_agent=self._create_agent_by_kind(request.white_agent, request.white_skill_level),
+            black_agent=self._create_agent_by_kind(request.black_agent, request.black_skill_level),
+            started_at=started_at,
+        )
+        self._simulations[session.id] = session
+        return self._to_simulation_state(session)
+
+    def play_simulation_move(
+        self,
+        simulation_id: UUID,
+        player_id: UUID,
+    ) -> SimulationMoveResponse:
+        session = self._get_simulation_session(simulation_id, player_id)
+        agent = session.white_agent if session.chess_service.turn_is_white else session.black_agent
+        uci = agent.select_move(session.chess_service.board).uci()
+        played_by_white, san, fen_after = session.chess_service.play_uci_move(uci)
+        move = MoveHistoryEntry(
+            ply=session.chess_service.ply,
+            color=self._to_player_color(played_by_white),
+            uci=uci,
+            san=san,
+            fen_after=fen_after,
+            timestamp=self._now(),
+        )
+        session.moves.append(move)
+
+        outcome = session.chess_service.outcome()
+        if outcome is None:
+            return SimulationMoveResponse(move=move, simulation=self._to_simulation_state(session))
+
+        statistics = self._create_simulation_statistics(session, outcome)
+        if self._db_service is not None:
+            self._db_service.save_bot_vs_bot_statistics(statistics)
+        del self._simulations[simulation_id]
+        return SimulationMoveResponse(
+            move=move,
+            simulation=self._to_simulation_state(session, outcome),
+            statistics=statistics,
+        )
+
     def get_legal_moves(self, game_id: UUID) -> LegalMovesResponse:
         session = self._get_active_session(game_id)
         return LegalMovesResponse(moves=session.chess_service.legal_moves())
@@ -140,6 +264,21 @@ class GameService:
             return self._games[game_id]
         except KeyError as error:
             raise GameNotFoundError(f"Game {game_id} was not found.") from error
+
+    def _get_simulation_session(
+        self,
+        simulation_id: UUID,
+        player_id: UUID,
+    ) -> SimulationSession:
+        try:
+            session = self._simulations[simulation_id]
+        except KeyError as error:
+            raise GameNotFoundError(f"Simulation {simulation_id} was not found.") from error
+
+        if session.player_id != player_id:
+            raise GameNotFoundError(f"Simulation {simulation_id} was not found.")
+
+        return session
 
     def _get_active_session(self, game_id: UUID) -> GameSession:
         session = self._get_session(game_id)
@@ -200,6 +339,60 @@ class GameService:
             updated_at=session.updated_at,
         )
 
+    def _to_simulation_state(
+        self,
+        session: SimulationSession,
+        outcome: chess.Outcome | None = None,
+    ) -> SimulationState:
+        if outcome is None:
+            status = GameStatus.ACTIVE
+            winner = None
+            termination_reason = None
+        else:
+            status, termination_reason = self._to_game_end_state(outcome)
+            winner = None if outcome.winner is None else self._to_player_color(outcome.winner)
+
+        return SimulationState(
+            game_id=session.id,
+            white_agent=session.request.white_agent,
+            black_agent=session.request.black_agent,
+            white_skill_level=session.request.white_skill_level,
+            black_skill_level=session.request.black_skill_level,
+            fen=session.chess_service.fen,
+            turn=self._to_player_color(session.chess_service.turn_is_white),
+            status=status,
+            winner=winner,
+            termination_reason=termination_reason,
+            total_plies=len(session.moves),
+        )
+
+    def _create_simulation_statistics(
+        self,
+        session: SimulationSession,
+        outcome: chess.Outcome,
+    ) -> BotVsBotGameStatistics:
+        finished_at = self._now()
+        _, termination_reason = self._to_game_end_state(outcome)
+        winner = None if outcome.winner is None else self._to_player_color(outcome.winner)
+        return BotVsBotGameStatistics(
+            game_id=session.id,
+            player_id=session.player_id,
+            white_agent=session.request.white_agent,
+            black_agent=session.request.black_agent,
+            white_skill_level=session.request.white_skill_level,
+            black_skill_level=session.request.black_skill_level,
+            time_control=session.request.time_control,
+            opening=get_opening_name([move.uci for move in session.moves]),
+            winner=winner,
+            termination_reason=termination_reason,
+            total_plies=len(session.moves),
+            total_moves=(len(session.moves) + 1) // 2,
+            started_at=session.started_at,
+            finished_at=finished_at,
+            duration_seconds=(finished_at - session.started_at).total_seconds(),
+            final_fen=session.chess_service.fen,
+        )
+
     def _play_move(self, session: GameSession, uci: str) -> MoveHistoryEntry:
         played_by_white, san, fen_after = session.chess_service.play_uci_move(uci)
         timestamp = self._now()
@@ -236,12 +429,27 @@ class GameService:
     @staticmethod
     def _create_agent(mode: GameMode, skill_level: SkillLevel) -> ChessAgent | None:
         agents: dict[GameMode, ChessAgent] = {
-            GameMode.HUMAN_VS_RANDOM: RandomAgent(skill_level),
-            GameMode.HUMAN_VS_MINIMAX: MinimaxAgent(skill_level),
-            GameMode.HUMAN_VS_ALPHA_BETA: AlphaBetaAgent(skill_level),
+            GameMode.HUMAN_VS_RANDOM: GameService._create_agent_by_kind(
+                AgentKind.RANDOM, skill_level
+            ),
+            GameMode.HUMAN_VS_MINIMAX: GameService._create_agent_by_kind(
+                AgentKind.MINIMAX, skill_level
+            ),
+            GameMode.HUMAN_VS_ALPHA_BETA: GameService._create_agent_by_kind(
+                AgentKind.ALPHA_BETA, skill_level
+            ),
         }
 
         return agents.get(mode)
+
+    @staticmethod
+    def _create_agent_by_kind(agent: AgentKind, skill_level: SkillLevel) -> ChessAgent:
+        agents: dict[AgentKind, ChessAgent] = {
+            AgentKind.RANDOM: RandomAgent(skill_level),
+            AgentKind.MINIMAX: MinimaxAgent(skill_level),
+            AgentKind.ALPHA_BETA: AlphaBetaAgent(skill_level),
+        }
+        return agents[agent]
 
     @staticmethod
     def _agent_kind(mode: GameMode) -> AgentKind | None:
@@ -272,6 +480,7 @@ class GameService:
             game_id=session.id,
             player_id=session.player_id,
             agent=agent,
+            opening=get_opening_name([move.uci for move in session.moves]),
             time_control=session.time_control,
             human_color=session.human_color,
             winner=session.winner,

@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import game, health, profile, statistics
+from app.api.routes import game, health, profile, simulation, statistics
 from app.core.config import DATABASE_URL
 from app.services.db_service import DBService
 from app.services.game_service import GameService
@@ -32,6 +32,7 @@ def create_app(database_url: str = DATABASE_URL) -> FastAPI:
     app.include_router(game.router)
     app.include_router(profile.router)
     app.include_router(statistics.router)
+    app.include_router(simulation.router)
 
     return app
 

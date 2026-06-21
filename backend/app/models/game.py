@@ -61,6 +61,7 @@ class GameTerminationReason(StrEnum):
     SEVENTYFIVE_MOVE_RULE = "seventyfive_move_rule"
     RESIGNATION = "resignation"
     TIME_FORFEIT = "time_forfeit"
+    MOVE_LIMIT = "move_limit"
 
 
 class CreateGameRequest(BaseModel):

@@ -4,6 +4,7 @@ import { api } from "./api";
 import { ChessBoard } from "./components/ChessBoard";
 import { MoveList } from "./components/MoveList";
 import { ProfilePage } from "./components/ProfilePage";
+import { SimulationPanel } from "./components/SimulationPanel";
 import { StatisticsPanel } from "./components/StatisticsPanel";
 import type {
   Game,
@@ -123,7 +124,7 @@ export default function App() {
   const [timeControl, setTimeControl] = useState<TimeControl>("3+0");
   const [skillLevel, setSkillLevel] = useState<SkillLevel>("medium");
   const [isAgentPickerOpen, setIsAgentPickerOpen] = useState(false);
-  const [activeView, setActiveView] = useState<"play" | "statistics">("play");
+  const [activeView, setActiveView] = useState<"play" | "statistics" | "simulations">("play");
 
   useEffect(() => {
     void api
@@ -263,10 +264,17 @@ export default function App() {
         <div className="topbar-actions">
           <button
             className="topbar-button"
-            onClick={() => setActiveView((view) => (view === "play" ? "statistics" : "play"))}
+            onClick={() => setActiveView((view) => (view === "statistics" ? "play" : "statistics"))}
             type="button"
           >
-            {activeView === "play" ? "Statistics" : "Back to play"}
+            {activeView === "statistics" ? "Back to play" : "Statistics"}
+          </button>
+          <button
+            className="topbar-button"
+            onClick={() => setActiveView((view) => (view === "simulations" ? "play" : "simulations"))}
+            type="button"
+          >
+            {activeView === "simulations" ? "Back to play" : "Simulation lab"}
           </button>
           <span className="profile-name">{profileSession.profile.display_name}</span>
           <button className="topbar-button topbar-logout" onClick={logout} type="button">
@@ -304,6 +312,8 @@ export default function App() {
 
       {activeView === "statistics" ? (
         <StatisticsPanel />
+      ) : activeView === "simulations" ? (
+        <SimulationPanel />
       ) : game ? (
         <section className="game-layout">
           <div className="board-column">

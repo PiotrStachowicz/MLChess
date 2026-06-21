@@ -25,7 +25,8 @@ export type GameTerminationReason =
   | "fifty_move_rule"
   | "seventyfive_move_rule"
   | "resignation"
-  | "time_forfeit";
+  | "time_forfeit"
+  | "move_limit";
 
 export interface Game {
   id: string;
@@ -68,6 +69,7 @@ export interface AgentGameStatistics {
   game_id: string;
   player_id: string;
   agent: AgentKind;
+  opening: string;
   time_control: TimeControl;
   human_color: PlayerColor;
   winner: PlayerColor | null;
@@ -98,4 +100,57 @@ export interface AgentStatisticsResponse {
   to_date: string | null;
   summary: AgentStatisticsSummary;
   games: AgentGameStatistics[];
+}
+
+export interface BotVsBotGameStatistics {
+  game_id: string;
+  player_id: string;
+  white_agent: AgentKind;
+  black_agent: AgentKind;
+  white_skill_level: SkillLevel;
+  black_skill_level: SkillLevel;
+  time_control: TimeControl;
+  opening: string;
+  winner: PlayerColor | null;
+  termination_reason: GameTerminationReason;
+  total_plies: number;
+  total_moves: number;
+  started_at: string;
+  finished_at: string;
+  duration_seconds: number;
+  final_fen: string;
+}
+
+export interface BotVsBotStatisticsSummary {
+  total_games: number;
+  white_wins: number;
+  black_wins: number;
+  draws: number;
+  average_moves: number;
+  average_duration_seconds: number;
+}
+
+export interface BotVsBotStatisticsResponse {
+  summary: BotVsBotStatisticsSummary;
+  games: BotVsBotGameStatistics[];
+}
+
+export interface SimulationState {
+  game_id: string;
+  white_agent: AgentKind;
+  black_agent: AgentKind;
+  white_skill_level: SkillLevel;
+  black_skill_level: SkillLevel;
+  fen: string;
+  turn: PlayerColor;
+  status: GameStatus;
+  winner: PlayerColor | null;
+  termination_reason: GameTerminationReason | null;
+  total_plies: number;
+}
+
+export interface SimulationMoveResponse {
+  move: MoveHistoryEntry;
+  simulation: SimulationState;
+  statistics: BotVsBotGameStatistics | null;
 }
