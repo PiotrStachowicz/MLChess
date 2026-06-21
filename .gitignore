@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+
+# Node / frontend
+node_modules/
+dist/
+build/
+.next/
+
+# ML / data artifacts
+*.pt
+*.pth
+*.onnx
+*.pkl
+*.joblib
+study/data/raw/*
+study/data/processed/*
+study/models/*
+!study/data/raw/.gitkeep
+!study/data/processed/.gitkeep
+!study/models/.gitkeep
+
+# Notebooks
+.ipynb_checkpoints/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
