@@ -96,10 +96,7 @@ def evaluate(
 def _material_score(board: chess.Board, values: dict[chess.PieceType, int]) -> int:
     return sum(
         values[piece_type]
-        * (
-            len(board.pieces(piece_type, chess.WHITE))
-            - len(board.pieces(piece_type, chess.BLACK))
-        )
+        * (len(board.pieces(piece_type, chess.WHITE)) - len(board.pieces(piece_type, chess.BLACK)))
         for piece_type in values
     )
 
@@ -107,10 +104,7 @@ def _material_score(board: chess.Board, values: dict[chess.PieceType, int]) -> i
 def _game_phase(board: chess.Board) -> int:
     phase = sum(
         PHASE_WEIGHTS[piece_type]
-        * (
-            len(board.pieces(piece_type, chess.WHITE))
-            + len(board.pieces(piece_type, chess.BLACK))
-        )
+        * (len(board.pieces(piece_type, chess.WHITE)) + len(board.pieces(piece_type, chess.BLACK)))
         for piece_type in PHASE_WEIGHTS
     )
     return min(MAX_PHASE, phase)

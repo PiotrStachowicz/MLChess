@@ -40,7 +40,7 @@ export function ProfilePage({ onAuthenticated }: ProfilePageProps) {
         </a>
         <p className="eyebrow">Player profile</p>
         <h1>{mode === "create" ? "Choose your player name." : "Welcome back."}</h1>
-        <p>Your profile keeps agent-game statistics tied to you.</p>
+        <p>Your profile keeps your match history and statistics in one place.</p>
 
         <form onSubmit={(event) => void submit(event)}>
           <label>

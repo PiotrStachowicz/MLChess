@@ -25,12 +25,21 @@ export function GameClocks({ game }: { game: Game }) {
     return () => window.clearInterval(interval);
   }, [game.clock_started_at, game.status, game.turn]);
 
-  const playerLabel = game.mode === "human_vs_human" ? "White" : "You";
+  const playerLabel = game.is_online_multiplayer
+    ? game.white_player_name ?? "White"
+    : game.mode === "human_vs_human"
+      ? "White"
+      : "You";
+  const opponentLabel = game.is_online_multiplayer
+    ? game.black_player_name ?? "Waiting for Black"
+    : game.mode === "human_vs_human"
+      ? "Black"
+      : "Agent";
 
   return (
     <div className="game-clocks" aria-label="Game clocks">
       <div className={game.turn === "black" && game.status === "active" ? "game-clock game-clock-active" : "game-clock"}>
-        <span>{game.mode === "human_vs_human" ? "Black" : "Agent"}</span>
+        <span>{opponentLabel}</span>
         <strong>{formatClock(getDisplayedTime(game, "black", now))}</strong>
       </div>
       <div className={game.turn === "white" && game.status === "active" ? "game-clock game-clock-active" : "game-clock"}>

@@ -99,3 +99,9 @@ class GameResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     clock_started_at: datetime | None = None
+    is_online_multiplayer: bool = False
+    is_waiting_for_opponent: bool = False
+    viewer_color: PlayerColor | None = None
+    white_player_name: str | None = None
+    black_player_name: str | None = None
+    invite_code: str | None = None

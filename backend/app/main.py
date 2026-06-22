@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import game, health, profile, simulation, statistics
 from app.core.config import DATABASE_URL
 from app.services.db_service import DBService
+from app.services.game_events import GameEventBroker
 from app.services.game_service import GameService
 
 
@@ -16,6 +17,7 @@ def create_app(database_url: str = DATABASE_URL) -> FastAPI:
     app.state.db_service = DBService(database_url)
     app.state.db_service.initialize()
     app.state.game_service = GameService(app.state.db_service)
+    app.state.game_event_broker = GameEventBroker()
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[

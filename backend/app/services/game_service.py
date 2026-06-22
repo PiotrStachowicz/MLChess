@@ -1,3 +1,4 @@
+import secrets
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
@@ -15,7 +16,9 @@ from app.models.game import (
     SkillLevel,
     TimeControl,
 )
+from app.models.human_game import HumanVsHumanGameStatistics
 from app.models.move import LegalMovesResponse, MoveHistoryEntry, MoveRequest, MoveResponse
+from app.models.profile import PlayerProfile, UserGameHistoryEntry
 from app.models.simulation import (
     BotVsBotGameStatistics,
     SimulateGameRequest,
@@ -44,6 +47,18 @@ class NotPlayerTurnError(ValueError):
     pass
 
 
+class GameAccessError(PermissionError):
+    pass
+
+
+class InvitationNotFoundError(LookupError):
+    pass
+
+
+class InvitationUnavailableError(ValueError):
+    pass
+
+
 @dataclass
 class GameSession:
     id: UUID
@@ -56,6 +71,11 @@ class GameSession:
     updated_at: datetime
     player_id: UUID | None = None
     human_color: PlayerColor | None = None
+    white_player_id: UUID | None = None
+    black_player_id: UUID | None = None
+    white_player_name: str | None = None
+    black_player_name: str | None = None
+    invite_code: str | None = None
     computer_agent: ChessAgent | None = None
     status: GameStatus = GameStatus.ACTIVE
     winner: PlayerColor | None = None
@@ -113,19 +133,73 @@ class GameService:
 
         return self._to_game_response(session)
 
-    def get_game(self, game_id: UUID) -> GameResponse:
-        session = self._get_session(game_id)
-        self._sync_clock(session)
-        return self._to_game_response(session)
+    def create_online_game(
+        self,
+        request: CreateGameRequest,
+        creator: PlayerProfile,
+    ) -> GameResponse:
+        now = self._now()
+        base_seconds, _ = TIME_CONTROL_SECONDS[request.time_control]
+        session = GameSession(
+            id=uuid4(),
+            mode=GameMode.HUMAN_VS_HUMAN,
+            chess960=request.chess960,
+            time_control=request.time_control,
+            skill_level=request.skill_level,
+            chess_service=ChessService(chess960=request.chess960),
+            created_at=now,
+            updated_at=now,
+            white_player_id=creator.id,
+            white_player_name=creator.display_name,
+            invite_code=secrets.token_urlsafe(18),
+            white_time_seconds=base_seconds,
+            black_time_seconds=base_seconds,
+        )
+        self._games[session.id] = session
+        return self._to_game_response(session, creator.id)
 
-    def make_move(self, game_id: UUID, request: MoveRequest) -> MoveResponse:
+    def join_online_game(self, invite_code: str, player: PlayerProfile) -> GameResponse:
+        session = self._get_invitation_session(invite_code)
+
+        if session.white_player_id == player.id:
+            raise InvitationUnavailableError("Use a different player profile to join this game.")
+        if session.black_player_id == player.id:
+            return self._to_game_response(session, player.id)
+        if session.black_player_id is not None:
+            raise InvitationUnavailableError("This game already has two players.")
+
+        session.black_player_id = player.id
+        session.black_player_name = player.display_name
+        started_at = self._now()
+        session.created_at = started_at
+        session.clock_started_at = started_at
+        session.updated_at = started_at
+        return self._to_game_response(session, player.id)
+
+    def get_game(self, game_id: UUID, player_id: UUID | None = None) -> GameResponse:
+        session = self._get_session(game_id)
+        self._assert_game_access(session, player_id)
+        self._sync_clock(session)
+        return self._to_game_response(session, player_id)
+
+    def make_move(
+        self,
+        game_id: UUID,
+        request: MoveRequest,
+        player_id: UUID | None = None,
+    ) -> MoveResponse:
         session = self._get_active_session(game_id)
+
+        if self._is_online_multiplayer(session):
+            player_color = self._get_online_player_color(session, player_id)
+            if player_color is not self._to_player_color(session.chess_service.turn_is_white):
+                raise NotPlayerTurnError("Wait for your opponent to make their move.")
 
         if self._is_computer_agent_turn(session):
             raise NotPlayerTurnError("Wait for the computer player to make its move.")
 
         move = self._play_move(session, request.uci)
-        return MoveResponse(moves=[move], game=self._to_game_response(session))
+        return MoveResponse(moves=[move], game=self._to_game_response(session, player_id))
 
     def make_agent_move(self, game_id: UUID) -> MoveResponse:
         session = self._get_active_session(game_id)
@@ -241,12 +315,36 @@ class GameService:
             statistics=statistics,
         )
 
-    def get_legal_moves(self, game_id: UUID) -> LegalMovesResponse:
+    def get_legal_moves(
+        self,
+        game_id: UUID,
+        player_id: UUID | None = None,
+    ) -> LegalMovesResponse:
         session = self._get_active_session(game_id)
+        self._assert_game_access(session, player_id)
         return LegalMovesResponse(moves=session.chess_service.legal_moves())
 
-    def resign_game(self, game_id: UUID, color: PlayerColor) -> GameResponse:
+    def get_moves(
+        self,
+        game_id: UUID,
+        player_id: UUID | None = None,
+    ) -> list[MoveHistoryEntry]:
+        session = self._get_session(game_id)
+        self._assert_game_access(session, player_id)
+        return session.moves
+
+    def resign_game(
+        self,
+        game_id: UUID,
+        color: PlayerColor,
+        player_id: UUID | None = None,
+    ) -> GameResponse:
         session = self._get_active_session(game_id)
+
+        if self._is_online_multiplayer(session):
+            player_color = self._get_online_player_color(session, player_id)
+            if color is not player_color:
+                raise GameAccessError("You can only resign your own side of the game.")
 
         if session.human_color is not None and color is not session.human_color:
             raise NotPlayerTurnError("Only the human player can resign a computer game.")
@@ -255,15 +353,42 @@ class GameService:
         session.winner = self._opposite_color(color)
         session.termination_reason = GameTerminationReason.RESIGNATION
         session.updated_at = self._now()
-        self._save_agent_statistics(session)
+        self._save_completed_game(session)
 
-        return self._to_game_response(session)
+        return self._to_game_response(session, player_id)
 
     def _get_session(self, game_id: UUID) -> GameSession:
         try:
             return self._games[game_id]
         except KeyError as error:
             raise GameNotFoundError(f"Game {game_id} was not found.") from error
+
+    def _get_invitation_session(self, invite_code: str) -> GameSession:
+        for session in self._games.values():
+            if session.invite_code == invite_code and self._is_online_multiplayer(session):
+                return session
+        raise InvitationNotFoundError("This game invitation is invalid or has expired.")
+
+    @staticmethod
+    def _is_online_multiplayer(session: GameSession) -> bool:
+        return session.mode is GameMode.HUMAN_VS_HUMAN and session.white_player_id is not None
+
+    def _assert_game_access(self, session: GameSession, player_id: UUID | None) -> None:
+        if self._is_online_multiplayer(session):
+            self._get_online_player_color(session, player_id)
+
+    def _get_online_player_color(
+        self,
+        session: GameSession,
+        player_id: UUID | None,
+    ) -> PlayerColor:
+        if player_id is None:
+            raise GameAccessError("Player login is required for this online game.")
+        if player_id == session.white_player_id:
+            return PlayerColor.WHITE
+        if player_id == session.black_player_id:
+            return PlayerColor.BLACK
+        raise GameAccessError("You are not a player in this game.")
 
     def _get_simulation_session(
         self,
@@ -286,6 +411,9 @@ class GameService:
 
         if session.status is not GameStatus.ACTIVE:
             raise GameFinishedError("This game has already finished.")
+
+        if self._is_online_multiplayer(session) and session.black_player_id is None:
+            raise NotPlayerTurnError("Waiting for your opponent to join this game.")
 
         return session
 
@@ -317,9 +445,18 @@ class GameService:
         session.winner = self._opposite_color(active_color)
         session.termination_reason = GameTerminationReason.TIME_FORFEIT
         session.updated_at = now
-        self._save_agent_statistics(session)
+        self._save_completed_game(session)
 
-    def _to_game_response(self, session: GameSession) -> GameResponse:
+    def _to_game_response(
+        self,
+        session: GameSession,
+        viewer_id: UUID | None = None,
+    ) -> GameResponse:
+        viewer_color = (
+            self._get_online_player_color(session, viewer_id)
+            if self._is_online_multiplayer(session)
+            else None
+        )
         return GameResponse(
             id=session.id,
             mode=session.mode,
@@ -338,6 +475,14 @@ class GameService:
             created_at=session.created_at,
             updated_at=session.updated_at,
             clock_started_at=session.clock_started_at,
+            is_online_multiplayer=self._is_online_multiplayer(session),
+            is_waiting_for_opponent=(
+                self._is_online_multiplayer(session) and session.black_player_id is None
+            ),
+            viewer_color=viewer_color,
+            white_player_name=session.white_player_name,
+            black_player_name=session.black_player_name,
+            invite_code=session.invite_code,
         )
 
     def _to_simulation_state(
@@ -514,6 +659,97 @@ class GameService:
         )
         self._db_service.save_agent_game_statistics(statistics)
 
+    def _save_completed_game(self, session: GameSession) -> None:
+        """Persist the player's match record and agent-specific analytics at game end."""
+        if self._is_online_multiplayer(session):
+            self._save_online_human_game(session)
+            return
+
+        if (
+            self._db_service is None
+            or session.player_id is None
+            or session.termination_reason is None
+        ):
+            return
+
+        player_color = session.human_color or PlayerColor.WHITE
+        total_plies = len(session.moves)
+        history_entry = UserGameHistoryEntry(
+            game_id=session.id,
+            player_id=session.player_id,
+            mode=session.mode,
+            opponent=self._opponent_name(session.mode),
+            player_color=player_color,
+            time_control=session.time_control,
+            skill_level=session.skill_level if session.computer_agent is not None else None,
+            winner=session.winner,
+            termination_reason=session.termination_reason,
+            total_plies=total_plies,
+            total_moves=(total_plies + 1) // 2,
+            started_at=session.created_at,
+            finished_at=session.updated_at,
+            duration_seconds=(session.updated_at - session.created_at).total_seconds(),
+            final_fen=session.chess_service.fen,
+        )
+        self._db_service.save_user_game_history(history_entry)
+        self._save_agent_statistics(session)
+
+    def _save_online_human_game(self, session: GameSession) -> None:
+        if (
+            self._db_service is None
+            or session.white_player_id is None
+            or session.black_player_id is None
+            or session.white_player_name is None
+            or session.black_player_name is None
+            or session.termination_reason is None
+        ):
+            return
+
+        total_plies = len(session.moves)
+        total_moves = (total_plies + 1) // 2
+        duration_seconds = (session.updated_at - session.created_at).total_seconds()
+        statistics = HumanVsHumanGameStatistics(
+            game_id=session.id,
+            white_player_id=session.white_player_id,
+            black_player_id=session.black_player_id,
+            white_player_name=session.white_player_name,
+            black_player_name=session.black_player_name,
+            time_control=session.time_control,
+            opening=get_opening_name([move.uci for move in session.moves]),
+            winner=session.winner,
+            termination_reason=session.termination_reason,
+            total_plies=total_plies,
+            total_moves=total_moves,
+            started_at=session.created_at,
+            finished_at=session.updated_at,
+            duration_seconds=duration_seconds,
+            final_fen=session.chess_service.fen,
+        )
+        self._db_service.save_human_vs_human_statistics(statistics)
+
+        for player_id, player_color, opponent in (
+            (session.white_player_id, PlayerColor.WHITE, session.black_player_name),
+            (session.black_player_id, PlayerColor.BLACK, session.white_player_name),
+        ):
+            self._db_service.save_user_game_history(
+                UserGameHistoryEntry(
+                    game_id=session.id,
+                    player_id=player_id,
+                    mode=GameMode.HUMAN_VS_HUMAN,
+                    opponent=opponent,
+                    player_color=player_color,
+                    time_control=session.time_control,
+                    winner=session.winner,
+                    termination_reason=session.termination_reason,
+                    total_plies=total_plies,
+                    total_moves=total_moves,
+                    started_at=session.created_at,
+                    finished_at=session.updated_at,
+                    duration_seconds=duration_seconds,
+                    final_fen=session.chess_service.fen,
+                )
+            )
+
     def _update_game_outcome(self, session: GameSession) -> None:
         outcome = session.chess_service.outcome()
 
@@ -522,7 +758,7 @@ class GameService:
 
         session.status, session.termination_reason = self._to_game_end_state(outcome)
         session.winner = None if outcome.winner is None else self._to_player_color(outcome.winner)
-        self._save_agent_statistics(session)
+        self._save_completed_game(session)
 
     @staticmethod
     def _to_game_end_state(
@@ -571,6 +807,16 @@ class GameService:
     @staticmethod
     def _opposite_color(color: PlayerColor) -> PlayerColor:
         return PlayerColor.BLACK if color is PlayerColor.WHITE else PlayerColor.WHITE
+
+    @staticmethod
+    def _opponent_name(mode: GameMode) -> str:
+        opponents = {
+            GameMode.HUMAN_VS_HUMAN: "Local opponent",
+            GameMode.HUMAN_VS_RANDOM: "Random agent",
+            GameMode.HUMAN_VS_MINIMAX: "MinMax",
+            GameMode.HUMAN_VS_ALPHA_BETA: "Alpha-Beta",
+        }
+        return opponents[mode]
 
     @staticmethod
     def _now() -> datetime:

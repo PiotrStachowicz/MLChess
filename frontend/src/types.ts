@@ -14,6 +14,39 @@ export interface ProfileSession {
   token: string;
 }
 
+export interface UserGameHistoryEntry {
+  game_id: string;
+  player_id: string;
+  mode: Game["mode"];
+  opponent: string;
+  player_color: PlayerColor;
+  time_control: TimeControl;
+  skill_level: SkillLevel | null;
+  winner: PlayerColor | null;
+  termination_reason: GameTerminationReason;
+  total_plies: number;
+  total_moves: number;
+  started_at: string;
+  finished_at: string;
+  duration_seconds: number;
+  final_fen: string;
+}
+
+export interface UserGameHistorySummary {
+  total_games: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  average_moves: number;
+  average_duration_seconds: number;
+}
+
+export interface UserProfileResponse {
+  profile: PlayerProfile;
+  summary: UserGameHistorySummary;
+  games: UserGameHistoryEntry[];
+}
+
 export type GameStatus = "active" | "checkmate" | "stalemate" | "draw" | "resigned" | "time_forfeit";
 
 export type GameTerminationReason =
@@ -46,6 +79,12 @@ export interface Game {
   created_at: string;
   updated_at: string;
   clock_started_at: string | null;
+  is_online_multiplayer: boolean;
+  is_waiting_for_opponent: boolean;
+  viewer_color: PlayerColor | null;
+  white_player_name: string | null;
+  black_player_name: string | null;
+  invite_code: string | null;
 }
 
 export interface MoveHistoryEntry {

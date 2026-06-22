@@ -11,6 +11,11 @@ interface ChessBoardProps {
   isReviewMode: boolean;
   lastEnemyMoveUci: string | null;
   onMove: (uci: string) => void;
+  canQueuePremove: boolean;
+  canMakeMove: boolean;
+  onPremove: (uci: string) => void;
+  onCancelPremove: () => void;
+  queuedPremove: string | null;
 }
 
 interface PendingPromotion {
@@ -90,6 +95,11 @@ export function ChessBoard({
   isReviewMode,
   lastEnemyMoveUci,
   onMove,
+  canQueuePremove,
+  canMakeMove,
+  onPremove,
+  onCancelPremove,
+  queuedPremove,
 }: ChessBoardProps) {
   const board = useMemo(() => getBoardFromFen(fen), [fen]);
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
@@ -118,7 +128,11 @@ export function ChessBoard({
 
     setLegalMoves([]);
 
-    if (isReviewMode || game.status !== "active") {
+    const canPlayCurrentTurn =
+      !game.is_online_multiplayer ||
+      (!game.is_waiting_for_opponent && game.viewer_color === game.turn);
+
+    if (isReviewMode || game.status !== "active" || !canPlayCurrentTurn) {
       return () => {
         isCurrent = false;
       };
@@ -140,18 +154,34 @@ export function ChessBoard({
     return () => {
       isCurrent = false;
     };
-  }, [fen, game.id, game.status, isReviewMode]);
+  }, [
+    fen,
+    game.id,
+    game.is_online_multiplayer,
+    game.is_waiting_for_opponent,
+    game.status,
+    game.turn,
+    game.viewer_color,
+    isReviewMode,
+  ]);
 
   function handleSquareClick(index: number): void {
-    if (isSubmitting || isReviewMode || game.status !== "active" || pendingPromotion) {
+    if (
+      (isSubmitting && !canQueuePremove) ||
+      !canMakeMove ||
+      isReviewMode ||
+      game.status !== "active" ||
+      pendingPromotion
+    ) {
       return;
     }
 
     const square = getSquareName(index);
     const piece = board[index];
+    const movingColor = canQueuePremove ? (game.human_color ?? game.turn) : game.turn;
 
     if (!selectedSquare) {
-      if (isPieceForTurn(piece, game.turn)) {
+      if (isPieceForTurn(piece, movingColor)) {
         setSelectedSquare(square);
       }
       return;
@@ -162,12 +192,12 @@ export function ChessBoard({
       return;
     }
 
-    if (isPieceForTurn(piece, game.turn)) {
+    if (isPieceForTurn(piece, movingColor)) {
       setSelectedSquare(square);
       return;
     }
 
-    if (!legalDestinations.has(square)) {
+    if (!canQueuePremove && !legalDestinations.has(square)) {
       return;
     }
 
@@ -179,7 +209,11 @@ export function ChessBoard({
       return;
     }
 
-    onMove(selectedSquare + square);
+    if (canQueuePremove) {
+      onPremove(selectedSquare + square);
+    } else {
+      onMove(selectedSquare + square);
+    }
   }
 
   function choosePromotion(piece: PromotionPiece): void {
@@ -187,12 +221,18 @@ export function ChessBoard({
       return;
     }
 
-    onMove(pendingPromotion.source + pendingPromotion.destination + piece);
+    const uci = pendingPromotion.source + pendingPromotion.destination + piece;
+    if (canQueuePremove) {
+      onPremove(uci);
+    } else {
+      onMove(uci);
+    }
     setPendingPromotion(null);
   }
 
   function getPromotionPiece(piece: PromotionPiece): string {
-    return game.turn === "white" ? piece.toUpperCase() : piece;
+    const movingColor = canQueuePremove ? (game.human_color ?? game.turn) : game.turn;
+    return movingColor === "white" ? piece.toUpperCase() : piece;
   }
 
   return (
@@ -207,6 +247,8 @@ export function ChessBoard({
             game.is_in_check && piece?.toLowerCase() === "k" && isPieceForTurn(piece, game.turn);
           const isLastEnemySource = square === lastEnemyMoveUci?.slice(0, 2);
           const isLastEnemyDestination = square === lastEnemyMoveUci?.slice(2, 4);
+          const isPremoveSource = square === queuedPremove?.slice(0, 2);
+          const isPremoveDestination = square === queuedPremove?.slice(2, 4);
           const isDark = (Math.floor(index / 8) + (index % 8)) % 2 === 1;
           const showRank = index % 8 === 0;
           const showFile = index >= 56;
@@ -222,6 +264,8 @@ export function ChessBoard({
                 isCheckedKing ? "square-king-in-check" : "",
                 isLastEnemySource ? "square-last-enemy-source" : "",
                 isLastEnemyDestination ? "square-last-enemy-destination" : "",
+                isPremoveSource ? "square-premove-source" : "",
+                isPremoveDestination ? "square-premove-destination" : "",
               ]
                 .filter(Boolean)
                 .join(" ")}
@@ -237,6 +281,13 @@ export function ChessBoard({
           );
         })}
       </div>
+
+      {queuedPremove && (
+        <div className="premove-status" aria-live="polite">
+          <span>Premove queued: <strong>{queuedPremove.slice(0, 2)}–{queuedPremove.slice(2, 4)}</strong></span>
+          <button className="text-button" onClick={onCancelPremove} type="button">Cancel</button>
+        </div>
+      )}
 
       {pendingPromotion && (
         <div className="promotion-picker" role="dialog" aria-modal="true">

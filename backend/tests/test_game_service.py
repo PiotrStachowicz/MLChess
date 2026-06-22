@@ -46,3 +46,9 @@ def test_finished_agent_games_are_saved_to_the_database(tmp_path) -> None:
         "French Defence",
     }
     assert statistics.total_plies == 2
+
+    history = db_service.list_user_game_history(player_id)
+    assert len(history) == 1
+    assert history[0].game_id == game.id
+    assert history[0].opponent == "Random agent"
+    assert history[0].player_color is PlayerColor.WHITE

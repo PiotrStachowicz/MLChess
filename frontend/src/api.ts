@@ -1,10 +1,10 @@
 import type {
   AgentKind,
   AgentStatisticsResponse,
-  BotVsBotGameStatistics,
   BotVsBotStatisticsResponse,
   Game,
   LegalMovesResponse,
+  MoveHistoryEntry,
   MoveResponse,
   PlayerColor,
   ProfileSession,
@@ -12,10 +12,16 @@ import type {
   SimulationMoveResponse,
   SimulationState,
   TimeControl,
+  UserProfileResponse,
 } from "./types";
 
 const apiBaseUrl = import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8000";
 let profileToken: string | null = null;
+
+export interface OnlineGameEvent {
+  game: Game;
+  moves: MoveHistoryEntry[];
+}
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(apiBaseUrl + path, {
@@ -49,11 +55,36 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ display_name: displayName, password }),
     }),
+  getCurrentProfile: () => request<UserProfileResponse>("/profiles/me"),
   createGame: (mode: Game["mode"], timeControl: TimeControl, skillLevel: SkillLevel) =>
     request<Game>("/games", {
       method: "POST",
       body: JSON.stringify({ mode, time_control: timeControl, skill_level: skillLevel }),
     }),
+  createOnlineGame: (timeControl: TimeControl) =>
+    request<Game>("/games/multiplayer", {
+      method: "POST",
+      body: JSON.stringify({ mode: "human_vs_human", time_control: timeControl }),
+    }),
+  joinOnlineGame: (inviteCode: string) =>
+    request<Game>("/games/invitations/" + encodeURIComponent(inviteCode) + "/join", {
+      method: "POST",
+    }),
+  getGame: (gameId: string) => request<Game>("/games/" + gameId),
+  getGameMoves: (gameId: string) => request<MoveHistoryEntry[]>("/games/" + gameId + "/moves"),
+  openOnlineGameEvents: (
+    gameId: string,
+    onEvent: (event: OnlineGameEvent) => void,
+    onClose: () => void,
+  ) => {
+    const websocketBaseUrl = apiBaseUrl.replace(/^http/, "ws");
+    const socket = new WebSocket(
+      `${websocketBaseUrl}/games/${gameId}/events?token=${encodeURIComponent(profileToken ?? "")}`,
+    );
+    socket.addEventListener("message", (message) => onEvent(JSON.parse(message.data) as OnlineGameEvent));
+    socket.addEventListener("close", onClose);
+    return socket;
+  },
   getHealth: () => request<{ status: string }>("/health"),
   makeMove: (gameId: string, uci: string) =>
     request<MoveResponse>("/games/" + gameId + "/moves", {
